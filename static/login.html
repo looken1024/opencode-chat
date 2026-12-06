@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>登录 · OpenCode Chat</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23111118'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
+    />
+    <style>
+      :root {
+        --ink: #111118;
+        --muted: #8b8b9e;
+        --line: #e6e6ee;
+        --accent: #5b5bd6;
+        --accent-dark: #4a4ac4;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+        color: var(--ink);
+        background: #fff;
+        display: flex;
+        min-height: 100vh;
+      }
+
+      /* ---------- left: opencode branding ---------- */
+      .brand-panel {
+        position: relative;
+        flex: 1 1 52%;
+        min-width: 0;
+        padding: 56px 58px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        color: #f5f5fa;
+        background:
+          radial-gradient(900px 500px at 15% 10%, rgba(91,91,214,.28), transparent 60%),
+          radial-gradient(700px 500px at 95% 90%, rgba(46,196,182,.16), transparent 60%),
+          linear-gradient(155deg, #11111a 0%, #171725 55%, #0d0d16 100%);
+        overflow: hidden;
+      }
+      .brand-panel::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        opacity: .16;
+        background-image:
+          linear-gradient(rgba(255,255,255,.08) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(255,255,255,.08) 1px, transparent 1px);
+        background-size: 44px 44px;
+        mask-image: linear-gradient(to bottom, #000, transparent 85%);
+        -webkit-mask-image: linear-gradient(to bottom, #000, transparent 85%);
+      }
+      .brand-panel > * { position: relative; z-index: 1; }
+
+      .brand-logo {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 30px;
+        font-weight: 700;
+        letter-spacing: -.5px;
+      }
+      .brand-logo span { color: #8f8fff; font-weight: 500; }
+      .brand-tag {
+        margin-top: 14px;
+        font-size: 15px;
+        color: #b9b9cc;
+        letter-spacing: .5px;
+      }
+
+      .hero { max-width: 460px; }
+      .hero h1 {
+        margin: 0 0 18px;
+        font-size: clamp(28px, 3.4vw, 42px);
+        line-height: 1.25;
+        font-weight: 650;
+        letter-spacing: -.5px;
+      }
+      .hero h1 em {
+        font-style: normal;
+        background: linear-gradient(90deg, #9d9dff, #5fd8c8);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .hero p {
+        margin: 0;
+        font-size: 15px;
+        line-height: 1.85;
+        color: #a5a5bb;
+      }
+
+      .features {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px 20px;
+        margin-top: 34px;
+        max-width: 460px;
+      }
+      .feature {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        font-size: 14px;
+        color: #d5d5e4;
+      }
+      .feature i {
+        flex: none;
+        width: 30px;
+        height: 30px;
+        display: grid;
+        place-items: center;
+        border-radius: 9px;
+        background: rgba(255,255,255,.07);
+        border: 1px solid rgba(255,255,255,.08);
+        font-style: normal;
+        font-size: 14px;
+        color: #9d9dff;
+      }
+      .brand-foot {
+        font-size: 12px;
+        color: #6f6f87;
+        letter-spacing: .3px;
+      }
+
+      /* ---------- right: login form ---------- */
+      .form-panel {
+        flex: 0 0 44%;
+        min-width: 380px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 48px 40px;
+        background: #fff;
+      }
+      .form-card { width: 100%; max-width: 360px; }
+      .form-card h2 {
+        margin: 0 0 8px;
+        font-size: 27px;
+        font-weight: 650;
+        letter-spacing: -.4px;
+      }
+      .subtitle {
+        margin: 0 0 34px;
+        font-size: 14px;
+        color: var(--muted);
+      }
+      label {
+        display: block;
+        font-size: 13px;
+        font-weight: 600;
+        margin-bottom: 8px;
+      }
+      .field { margin-bottom: 20px; }
+      input {
+        width: 100%;
+        height: 46px;
+        padding: 0 14px;
+        font-size: 14px;
+        font-family: inherit;
+        color: var(--ink);
+        background: #fafafd;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        outline: none;
+        transition: border-color .18s, box-shadow .18s, background .18s;
+      }
+      input::placeholder { color: #b3b3c2; }
+      input:focus {
+        background: #fff;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px rgba(91,91,214,.12);
+      }
+      .error {
+        display: none;
+        margin: -6px 0 16px;
+        padding: 10px 12px;
+        font-size: 13px;
+        color: #b42318;
+        background: #fef3f2;
+        border: 1px solid #fecdca;
+        border-radius: 8px;
+      }
+      .error.show { display: block; }
+      button[type="submit"] {
+        width: 100%;
+        height: 46px;
+        margin-top: 4px;
+        font-size: 14px;
+        font-weight: 600;
+        font-family: inherit;
+        color: #fff;
+        background: var(--accent);
+        border: 0;
+        border-radius: 10px;
+        cursor: pointer;
+        transition: background .18s, transform .06s;
+      }
+      button[type="submit"]:hover { background: var(--accent-dark); }
+      button[type="submit"]:active { transform: translateY(1px); }
+      button[type="submit"]:disabled { opacity: .65; cursor: wait; }
+      @media (max-width: 860px) {
+        body { flex-direction: column; }
+        .brand-panel {
+          flex: none;
+          padding: 34px 28px;
+          gap: 24px;
+        }
+        .brand-panel .hero h1 { font-size: 26px; }
+        .features { display: none; }
+        .brand-foot { display: none; }
+        .form-panel { flex: 1; min-width: 0; padding: 36px 28px 48px; }
+      }
+    </style>
+  </head>
+  <body>
+    <section class="brand-panel">
+      <div>
+        <div class="brand-logo">opencode<span>chat</span></div>
+        <div class="brand-tag">TERMINAL-FIRST · AI CODING AGENT</div>
+      </div>
+
+      <div class="hero">
+        <h1>让 <em>opencode</em><br />成为你的编程搭档</h1>
+        <p>一个轻量、零依赖的 OpenCode Web 客户端。随时随地在浏览器里管理会话、切换模型，与你的 AI 编程助手持续对话。</p>
+        <div class="features">
+          <div class="feature"><i>▤</i><span>多会话管理</span></div>
+          <div class="feature"><i>◇</i><span>多模型切换</span></div>
+          <div class="feature"><i>≈</i><span>实时流式输出</span></div>
+          <div class="feature"><i>■</i><span>随时中止生成</span></div>
+        </div>
+      </div>
+
+      <div class="brand-foot">OpenCode Chat · Powered by opencode</div>
+    </section>
+
+    <section class="form-panel">
+      <form class="form-card" id="login-form" autocomplete="on">
+        <h2>欢迎回来</h2>
+        <p class="subtitle">登录后继续你的编程会话</p>
+
+        <div class="field">
+          <label for="username">用户名</label>
+          <input id="username" name="username" type="text" value="admin"
+                 autocomplete="username" placeholder="请输入用户名" required />
+        </div>
+        <div class="field">
+          <label for="password">密码</label>
+          <input id="password" name="password" type="password"
+                 autocomplete="current-password" placeholder="请输入密码" required />
+        </div>
+
+        <div class="error" id="error"></div>
+        <button type="submit" id="submit">登 录</button>
+
+      </form>
+    </section>
+
+    <script>
+      (function () {
+        var form = document.getElementById('login-form');
+        var err = document.getElementById('error');
+        var btn = document.getElementById('submit');
+
+        function showError(msg) {
+          err.textContent = msg;
+          err.classList.add('show');
+        }
+
+        form.addEventListener('submit', function (e) {
+          e.preventDefault();
+          err.classList.remove('show');
+          btn.disabled = true;
+          btn.textContent = '登录中…';
+
+          fetch('/api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              username: document.getElementById('username').value.trim(),
+              password: document.getElementById('password').value
+            })
+          })
+            .then(function (res) {
+              if (res.ok) {
+                location.replace('/');
+                return null;
+              }
+              return res.json().catch(function () { return {}; }).then(function (d) {
+                throw new Error(d.error || '登录失败，请重试');
+              });
+            })
+            .catch(function (ex) {
+              if (!ex) return;
+              showError(ex.message === 'invalid username or password'
+                ? '用户名或密码错误'
+                : (ex.message || '登录失败，请重试'));
+              btn.disabled = false;
+              btn.textContent = '登 录';
+            });
+        });
+      })();
+    </script>
+  </body>
+</html>

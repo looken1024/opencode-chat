@@ -12,11 +12,13 @@ Only Python 3.6+ standard library is required.
 
 import base64
 import gzip
+import hmac
 import json
 import mimetypes
 import os
 import queue
 import re
+import secrets
 import threading
 import time
 from http.client import HTTPConnection, HTTPSConnection
@@ -34,6 +36,13 @@ OC_USER = os.environ.get("OPENCODE_SERVER_USERNAME", "admin")
 OC_PASS = os.environ.get("OPENCODE_SERVER_PASSWORD", "admin")
 WEB_HOST = os.environ.get("WEB_HOST", "0.0.0.0")
 WEB_PORT = int(os.environ.get("WEB_PORT", "8080"))
+
+# Web login (separate from the opencode server's own Basic credentials)
+LOGIN_USER = os.environ.get("LOGIN_USER", "admin")
+LOGIN_PASS = os.environ.get("LOGIN_PASS", "admin")
+AUTH_COOKIE = "oc_chat_session"
+_LOGIN_TOKENS = set()
+_LOGIN_TOKENS_LOCK = threading.Lock()
 
 _parsed = urlparse(OC_URL)
 OC_SCHEME = _parsed.scheme or "http"
@@ -54,6 +63,28 @@ MESSAGES_RE = re.compile(r"^/api/sessions/([^/]+)/messages$")
 
 PROVIDER_TTL = float(os.environ.get("PROVIDER_CACHE_TTL", "60"))
 _PROVIDER_CACHE = {"time": 0.0, "data": None}
+
+
+def _cookie_value(headers, name):
+    for part in (headers.get("Cookie") or "").split(";"):
+        key, sep, value = part.strip().partition("=")
+        if sep and key == name:
+            return value
+    return ""
+
+
+def _has_session(headers):
+    token = _cookie_value(headers, AUTH_COOKIE)
+    if not token:
+        return False
+    with _LOGIN_TOKENS_LOCK:
+        return token in _LOGIN_TOKENS
+
+
+def _credentials_ok(username, password):
+    return hmac.compare_digest(str(username), LOGIN_USER) and hmac.compare_digest(
+        str(password), LOGIN_PASS
+    )
 
 
 def oc_request(method, path, body=None, timeout=120):
@@ -94,6 +125,61 @@ class Handler(BaseHTTPRequestHandler):
     # -- helpers ---------------------------------------------------------
     def log_message(self, fmt, *args):
         pass
+
+    def _serve_login(self):
+        full = os.path.join(STATIC_DIR, "login.html")
+        if not os.path.isfile(full):
+            self._send_bytes(500, b"login page missing", "text/plain; charset=utf-8")
+            return
+        with open(full, "rb") as fh:
+            data = fh.read()
+        self._send_bytes(200, data, "text/html; charset=utf-8", cache_control="no-store")
+
+    def _require_auth(self):
+        if _has_session(self.headers):
+            return True
+        if self.path.startswith("/api/"):
+            self._send_json(401, b'{"error":"unauthorized"}')
+        else:
+            self._serve_login()
+        return False
+
+    def _handle_login(self):
+        body = self._read_json_body() or {}
+        if not _credentials_ok(body.get("username"), body.get("password")):
+            self._send_json(401, b'{"error":"invalid username or password"}')
+            return
+        token = secrets.token_urlsafe(32)
+        with _LOGIN_TOKENS_LOCK:
+            _LOGIN_TOKENS.add(token)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header(
+            "Set-Cookie",
+            "%s=%s; Path=/; HttpOnly; SameSite=Lax" % (AUTH_COOKIE, token),
+        )
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(b"{}")
+
+    def _handle_logout(self):
+        token = _cookie_value(self.headers, AUTH_COOKIE)
+        if token:
+            with _LOGIN_TOKENS_LOCK:
+                _LOGIN_TOKENS.discard(token)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header(
+            "Set-Cookie",
+            "%s=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" % AUTH_COOKIE,
+        )
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(b"{}")
 
     def _accepts_gzip(self):
         return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
@@ -359,6 +445,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         try:
+            if path == "/login":
+                self._serve_login()
+                return
+            if not self._require_auth():
+                return
             if path == "/api/event":
                 self._proxy_events()
                 return
@@ -389,6 +480,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         try:
+            if path == "/api/login":
+                self._handle_login()
+                return
+            if path == "/api/logout":
+                self._handle_logout()
+                return
+            if not self._require_auth():
+                return
             if path == "/api/sessions":
                 body = self._read_json_body() or {}
                 self._proxy_json(
@@ -422,6 +521,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         path = urlparse(self.path).path
         try:
+            if not self._require_auth():
+                return
             match = SESSION_RE.match(path)
             if match:
                 sid = quote(match.group(1), safe="")

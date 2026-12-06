@@ -9,6 +9,10 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23111118'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
     />
+    <style>
+      .logout-btn { margin-left: auto; opacity: .65; font-size: 13px; }
+      .logout-btn:hover { opacity: 1; }
+    </style>
   </head>
   <body>
     <div id="app">
@@ -21,6 +25,7 @@
         <div class="sidebar-foot">
           <span id="conn-dot" class="dot"></span>
           <span id="conn-label">连接中…</span>
+          <button id="logout-btn" class="icon-btn logout-btn" title="退出登录">⏻</button>
         </div>
       </aside>
 
@@ -68,5 +73,16 @@
       </main>
     </div>
     <script src="/app.js"></script>
+    <script>
+      (function () {
+        var btn = document.getElementById('logout-btn');
+        if (!btn) return;
+        btn.addEventListener('click', function () {
+          fetch('/api/logout', { method: 'POST' })
+            .then(function () { location.replace('/login'); })
+            .catch(function () { location.replace('/login'); });
+        });
+      })();
+    </script>
   </body>
 </html>
