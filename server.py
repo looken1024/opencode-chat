@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""OpenCode Chat backend.
+
+A tiny zero-dependency proxy that:
+  * serves the static frontend
+  * proxies the opencode HTTP API (session/message management)
+  * streams opencode's server-sent events (/event) to the browser
+
+Only Python 3.6+ standard library is required.
+"""
+
+import base64
+import gzip
+import json
+import mimetypes
+import os
+import queue
+import re
+import threading
+import time
+from http.client import HTTPConnection, HTTPSConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
+from urllib.parse import parse_qs, quote, urlparse
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+
+OC_URL = os.environ.get("OPENCODE_URL", "http://127.0.0.1:4096").rstrip("/")
+OC_USER = os.environ.get("OPENCODE_SERVER_USERNAME", "admin")
+OC_PASS = os.environ.get("OPENCODE_SERVER_PASSWORD", "admin")
+WEB_HOST = os.environ.get("WEB_HOST", "0.0.0.0")
+WEB_PORT = int(os.environ.get("WEB_PORT", "8080"))
+
+_parsed = urlparse(OC_URL)
+OC_SCHEME = _parsed.scheme or "http"
+OC_HOST = _parsed.hostname or "127.0.0.1"
+if OC_HOST in ("0.0.0.0", ""):
+    OC_HOST = "127.0.0.1"
+OC_PORT = _parsed.port or (443 if OC_SCHEME == "https" else 80)
+OC_HTTPS = OC_SCHEME == "https"
+
+AUTH_HEADER = "Basic " + base64.b64encode(
+    (OC_USER + ":" + OC_PASS).encode("utf-8")
+).decode("ascii")
+
+SESSION_RE = re.compile(r"^/api/sessions/([^/]+)$")
+MESSAGE_RE = re.compile(r"^/api/sessions/([^/]+)/message$")
+ABORT_RE = re.compile(r"^/api/sessions/([^/]+)/abort$")
+MESSAGES_RE = re.compile(r"^/api/sessions/([^/]+)/messages$")
+
+PROVIDER_TTL = float(os.environ.get("PROVIDER_CACHE_TTL", "60"))
+_PROVIDER_CACHE = {"time": 0.0, "data": None}
+
+
+def oc_request(method, path, body=None, timeout=120):
+    """Call the opencode API and return (status_code, raw_bytes)."""
+    url = OC_URL + path
+    data = None
+    headers = {"Authorization": AUTH_HEADER, "Accept": "application/json"}
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = Request(url, data=data, headers=headers, method=method)
+    try:
+        resp = urlopen(req, timeout=timeout)
+        try:
+            return resp.getcode(), resp.read()
+        finally:
+            resp.close()
+    except HTTPError as exc:
+        try:
+            raw = exc.read()
+        except Exception:
+            raw = b""
+        return exc.code, raw
+    except Exception as exc:  # connection refused, timeout, ...
+        payload = json.dumps({"error": str(exc)}).encode("utf-8")
+        return 502, payload
+
+
+class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "OpenCodeChat/1.0"
+
+    # -- helpers ---------------------------------------------------------
+    def log_message(self, fmt, *args):
+        pass
+
+    def _accepts_gzip(self):
+        return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+
+    def _compressible(self, content_type):
+        base = (content_type or "").split(";")[0].strip().lower()
+        return base.startswith("text/") or base in (
+            "application/javascript",
+            "application/json",
+            "application/xml",
+            "application/xhtml+xml",
+            "image/svg+xml",
+        )
+
+    def _send_bytes(
+        self, status, data, content_type, cache_control="no-store", etag=None
+    ):
+        body = data
+        encoding = None
+        if (
+            data
+            and len(data) >= 1024
+            and self._accepts_gzip()
+            and self._compressible(content_type)
+        ):
+            body = gzip.compress(data, compresslevel=6)
+            encoding = "gzip"
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        if encoding:
+            self.send_header("Content-Encoding", encoding)
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache_control)
+        if etag:
+            self.send_header("ETag", etag)
+        self.end_headers()
+        if self.command != "HEAD" and body:
+            self.wfile.write(body)
+
+    def _send_json(self, status, data):
+        self._send_bytes(status, data, "application/json; charset=utf-8")
+
+    def _proxy_json(self, method, path, body=None):
+        status, raw = oc_request(method, path, body)
+        if not raw:
+            raw = b"{}" if status != 204 else b""
+        if status == 204:
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        self._send_json(status, raw)
+
+    def _read_json_body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return None
+        raw = self.rfile.read(length)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except Exception:
+            return None
+
+    def _serve_static(self, path):
+        if path == "/" or path == "":
+            path = "/index.html"
+        rel = path.lstrip("/")
+        full = os.path.normpath(os.path.join(STATIC_DIR, rel))
+        if not (full == STATIC_DIR or full.startswith(STATIC_DIR + os.sep)):
+            self._send_bytes(403, b"forbidden", "text/plain; charset=utf-8")
+            return
+        if not os.path.isfile(full):
+            self._send_bytes(404, b"not found", "text/plain; charset=utf-8")
+            return
+        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in (
+            "application/javascript",
+            "application/json",
+        ):
+            ctype += "; charset=utf-8"
+        st = os.stat(full)
+        etag = '"%x-%x"' % (st.st_mtime_ns, st.st_size)
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
+        with open(full, "rb") as fh:
+            data = fh.read()
+        self._send_bytes(
+            200, data, ctype, cache_control="no-cache", etag=etag
+        )
+
+    def _proxy_providers(self):
+        now = time.time()
+        cached = _PROVIDER_CACHE["data"]
+        if cached is not None and now - _PROVIDER_CACHE["time"] < PROVIDER_TTL:
+            self._send_json(200, cached)
+            return
+
+        status, raw = oc_request("GET", "/provider", timeout=30)
+        if status != 200:
+            self._send_json(status, raw or b"{}")
+            return
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            self._send_json(502, b'{"error":"bad provider response"}')
+            return
+
+        connected = list(data.get("connected") or [])
+        connected_set = set(connected)
+        defaults = {
+            k: v
+            for k, v in (data.get("default") or {}).items()
+            if k in connected_set
+        }
+
+        providers = []
+        for prov in data.get("all") or []:
+            pid = prov.get("id")
+            if pid not in connected_set:
+                continue
+            models = []
+            for mid, m in (prov.get("models") or {}).items():
+                models.append(
+                    {
+                        "id": mid,
+                        "name": m.get("name") or mid,
+                        "status": m.get("status"),
+                        "reasoning": bool(m.get("reasoning")),
+                        "tool_call": bool(m.get("tool_call")),
+                        "attachment": bool(m.get("attachment")),
+                    }
+                )
+            models.sort(key=lambda x: (x["name"] or x["id"]).lower())
+            providers.append(
+                {
+                    "id": pid,
+                    "name": prov.get("name") or pid,
+                    "models": models,
+                }
+            )
+        providers.sort(key=lambda x: (x["name"] or x["id"]).lower())
+
+        result = {
+            "connected": connected,
+            "default": defaults,
+            "providers": providers,
+        }
+        payload = json.dumps(result, ensure_ascii=False).encode("utf-8")
+        _PROVIDER_CACHE["time"] = time.time()
+        _PROVIDER_CACHE["data"] = payload
+        self._send_json(200, payload)
+
+    def _proxy_events(self):
+        # Open the client stream immediately so EventSource fires `open`
+        # without waiting for the upstream server to respond.
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        self.wfile.flush()
+
+        def send_chunk(data):
+            self.wfile.write(
+                ("%X\r\n" % len(data)).encode("ascii") + data + b"\r\n"
+            )
+            self.wfile.flush()
+
+        send_chunk(b"retry: 2000\n: connected\n\n")
+
+        events = queue.Queue(maxsize=1024)
+        upstream = {"conn": None}
+
+        def read_upstream():
+            conn = None
+            try:
+                if OC_HTTPS:
+                    conn = HTTPSConnection(OC_HOST, OC_PORT, timeout=None)
+                else:
+                    conn = HTTPConnection(OC_HOST, OC_PORT, timeout=None)
+                upstream["conn"] = conn
+                conn.putrequest("GET", "/event")
+                conn.putheader("Authorization", AUTH_HEADER)
+                conn.putheader("Accept", "text/event-stream")
+                conn.putheader("Cache-Control", "no-cache")
+                conn.endheaders()
+                resp = conn.getresponse()
+                if resp.status != 200:
+                    events.put_nowait(
+                        ("error", ("upstream status %d" % resp.status).encode())
+                    )
+                    return
+                while True:
+                    chunk = resp.read1(4096)
+                    if not chunk:
+                        break
+                    try:
+                        events.put(("data", chunk), timeout=5)
+                    except queue.Full:
+                        break
+            except Exception as exc:
+                try:
+                    events.put_nowait(
+                        ("error", str(exc).encode("utf-8", "replace"))
+                    )
+                except queue.Full:
+                    pass
+            finally:
+                try:
+                    events.put_nowait(("end", b""))
+                except queue.Full:
+                    pass
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+        reader = threading.Thread(target=read_upstream)
+        reader.daemon = True
+        reader.start()
+
+        try:
+            while True:
+                try:
+                    kind, payload = events.get(timeout=15)
+                except queue.Empty:
+                    send_chunk(b": ping\n\n")
+                    continue
+                if kind == "data":
+                    send_chunk(payload)
+                elif kind == "error":
+                    line = payload.replace(b"\r", b" ").replace(b"\n", b" ")
+                    send_chunk(b"event: error\ndata: " + line + b"\n\n")
+                    break
+                else:
+                    break
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:
+            pass
+        finally:
+            self.close_connection = True
+            try:
+                conn = upstream.get("conn")
+                if conn is not None:
+                    conn.close()
+            except Exception:
+                pass
+            try:
+                send_chunk(b"0\r\n\r\n")
+            except Exception:
+                pass
+
+    # -- routing ---------------------------------------------------------
+    def do_GET(self):
+        path = urlparse(self.path).path
+        try:
+            if path == "/api/event":
+                self._proxy_events()
+                return
+            if path == "/api/sessions":
+                self._proxy_json("GET", "/session")
+                return
+            if path == "/api/health":
+                status, raw = oc_request("GET", "/global/health")
+                self._send_json(status, raw or b"{}")
+                return
+            if path == "/api/providers":
+                self._proxy_providers()
+                return
+            match = MESSAGES_RE.match(path)
+            if match:
+                sid = quote(match.group(1), safe="")
+                upstream = "/session/" + sid + "/message"
+                qs = parse_qs(urlparse(self.path).query)
+                limit = (qs.get("limit") or [None])[0]
+                if limit and limit.isdigit():
+                    upstream += "?limit=" + limit
+                self._proxy_json("GET", upstream)
+                return
+            self._serve_static(path)
+        except Exception as exc:
+            self._send_json(500, json.dumps({"error": str(exc)}).encode("utf-8"))
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        try:
+            if path == "/api/sessions":
+                body = self._read_json_body() or {}
+                self._proxy_json(
+                    "POST", "/session", {"title": body.get("title") or "新会话"}
+                )
+                return
+            match = MESSAGE_RE.match(path)
+            if match:
+                sid = quote(match.group(1), safe="")
+                body = self._read_json_body() or {}
+                text = (body.get("text") or "").strip()
+                if not text:
+                    self._send_json(400, b'{"error":"empty message"}')
+                    return
+                payload = {"parts": [{"type": "text", "text": text}]}
+                if body.get("model"):
+                    payload["model"] = body["model"]
+                self._proxy_json(
+                    "POST", "/session/" + sid + "/prompt_async", payload
+                )
+                return
+            match = ABORT_RE.match(path)
+            if match:
+                sid = quote(match.group(1), safe="")
+                self._proxy_json("POST", "/session/" + sid + "/abort")
+                return
+            self._send_json(404, b'{"error":"not found"}')
+        except Exception as exc:
+            self._send_json(500, json.dumps({"error": str(exc)}).encode("utf-8"))
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        try:
+            match = SESSION_RE.match(path)
+            if match:
+                sid = quote(match.group(1), safe="")
+                self._proxy_json("DELETE", "/session/" + sid)
+                return
+            self._send_json(404, b'{"error":"not found"}')
+        except Exception as exc:
+            self._send_json(500, json.dumps({"error": str(exc)}).encode("utf-8"))
+
+
+def main():
+    server = ThreadingHTTPServer((WEB_HOST, WEB_PORT), Handler)
+    print("OpenCode Chat  ->  http://127.0.0.1:%d" % WEB_PORT)
+    print("opencode server ->  %s" % OC_URL)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

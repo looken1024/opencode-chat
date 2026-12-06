@@ -1,0 +1,4 @@
+.opencode-serve.log
+.opencode-serve.pid
+__pycache__/
+*.pyc
