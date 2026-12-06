@@ -247,6 +247,43 @@
         color: var(--muted);
       }
 
+      /* ---------- custom providers ---------- */
+      .cprov-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+      .cprov-item {
+        display: flex; align-items: center; gap: 12px;
+        padding: 12px 14px; border: 1px solid var(--line);
+        border-radius: 10px; background: #fbfbfe;
+      }
+      .cprov-icon {
+        width: 34px; height: 34px; border-radius: 8px; flex: none;
+        background: #ecebff; color: var(--accent);
+        display: flex; align-items: center; justify-content: center;
+        font-size: 12px; font-weight: 700; text-transform: uppercase;
+      }
+      .cprov-meta { flex: 1; min-width: 0; }
+      .cprov-name { font-size: 13px; font-weight: 600; }
+      .cprov-id {
+        font-size: 11px; color: var(--muted);
+        font-family: ui-monospace, monospace;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .cprov-form { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 4px; display: none; }
+      .cprov-form.open { display: block; }
+      .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+      .form-grid .full { grid-column: 1 / -1; }
+      .model-edit-row {
+        display: grid; grid-template-columns: 1fr 1fr 1fr 32px;
+        gap: 8px; align-items: center; margin-bottom: 8px;
+      }
+      .model-edit-row input { height: 36px; padding: 0 9px; font-size: 12px; }
+      .mini-btn {
+        height: 32px; padding: 0 9px; font-size: 13px;
+        border: 1px solid var(--line); background: #fff;
+        border-radius: 7px; cursor: pointer; color: var(--muted);
+      }
+      .mini-btn:hover { color: var(--danger); border-color: #fecaca; }
+      .mask-hint { font-size: 11px; color: var(--muted); margin-top: 4px; }
+
       /* ---------- buttons ---------- */
       .btn {
         height: 38px;
@@ -294,6 +331,9 @@
         .wrap { padding: 22px 16px 60px; }
         .default-grid { grid-template-columns: 1fr; }
         .model-row { padding-left: 16px; }
+        .form-grid { grid-template-columns: 1fr; }
+        .form-grid .full { grid-column: auto; }
+        .model-edit-row { grid-template-columns: 1fr 1fr; }
       }
     </style>
   </head>
@@ -355,10 +395,73 @@
         </div>
       </section>
 
-      <!-- 3. opencode config -->
+      <!-- 3. custom providers -->
       <section class="card">
         <div class="card-head">
-          <h2>Provider 配置</h2>
+          <h2>自定义 Provider</h2>
+          <span class="sub">新增接口并配置 API Key，保存并重启 opencode 后生效</span>
+          <div class="spacer"></div>
+          <button class="btn primary" id="add-cprov">+ 新增 Provider</button>
+        </div>
+        <div class="card-body">
+          <div class="cprov-list" id="cprov-list">
+            <div class="empty">加载中…</div>
+          </div>
+          <div class="cprov-form" id="cprov-form">
+            <div class="form-grid">
+              <div class="field">
+                <label for="pf-id">Provider ID</label>
+                <input type="text" id="pf-id" placeholder="如 myprovider，只能用字母数字与 - _ .">
+              </div>
+              <div class="field">
+                <label for="pf-name">显示名称</label>
+                <input type="text" id="pf-name" placeholder="如 My Provider">
+              </div>
+              <div class="field full">
+                <label for="pf-package">Package（运行时）</label>
+                <input type="text" id="pf-package" list="pf-package-list" placeholder="@opencode/ai/providers/openai-compatible">
+                <datalist id="pf-package-list">
+                  <option value="@opencode/ai/providers/openai-compatible">
+                  <option value="@opencode/ai/providers/openai">
+                  <option value="@opencode/ai/providers/anthropic">
+                  <option value="@opencode/ai/providers/anthropic-compatible">
+                  <option value="@opencode/ai/providers/google">
+                  <option value="@opencode/ai/providers/openrouter">
+                  <option value="@opencode/ai/providers/xai">
+                </datalist>
+              </div>
+              <div class="field full">
+                <label for="pf-baseurl">Base URL</label>
+                <input type="text" id="pf-baseurl" placeholder="https://api.example.com/v1">
+              </div>
+              <div class="field full">
+                <label for="pf-apikey">API Key</label>
+                <input type="password" id="pf-apikey" autocomplete="off" placeholder="sk-...">
+                <div class="mask-hint" id="pf-keyhint">留空表示保留原 Key（已配置的 Key 不会明文显示）</div>
+              </div>
+            </div>
+            <div class="field" style="margin-top:14px">
+              <label>模型列表</label>
+              <div id="pf-models"></div>
+              <button class="btn" id="pf-add-model" style="margin-top:6px;height:32px;font-size:12px">+ 添加模型</button>
+            </div>
+            <div class="actions" style="margin-top:18px">
+              <button class="btn primary" id="pf-save">保存 Provider</button>
+              <button class="btn" id="pf-cancel">取消</button>
+              <div class="spacer"></div>
+              <button class="btn danger" id="pf-delete" hidden>删除 Provider</button>
+            </div>
+          </div>
+          <p class="hint-line">
+            Provider ID 即模型前缀（如 <span class="mono">myprovider/model</span>）。保存后点下方「重启 opencode 服务」才会生效；Key 存储于服务端配置文件，页面不回显明文。
+          </p>
+        </div>
+      </section>
+
+      <!-- 4. opencode config -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Provider 配置（JSON）</h2>
           <span class="sub mono" id="config-path">—</span>
         </div>
         <div class="card-body">
@@ -381,7 +484,9 @@
         var state = {
           settings: { hidden_providers: [], hidden_models: [], default_model: null },
           providers: [],
-          configText: ""
+          config: {},
+          configText: "",
+          editingPid: null
         };
 
         function notify(msg, isErr) {
@@ -554,6 +659,174 @@
           return String(n);
         }
 
+        /* ---------- custom providers ---------- */
+        function getCustomProviders() {
+          return state.config.providers || (state.config.providers = {});
+        }
+
+        function apiKeyOf(p) {
+          var s = p && p.settings;
+          if (!s) return "";
+          return s.apiKey || s.apikey || "";
+        }
+
+        function renderCustomProviders() {
+          var box = $("cprov-list");
+          var provs = getCustomProviders();
+          var ids = Object.keys(provs).sort();
+          if (!ids.length) {
+            box.innerHTML = '<div class="empty">还没有自定义 Provider。点右上角「新增 Provider」添加一个。</div>';
+            return;
+          }
+          var html = "";
+          ids.forEach(function (pid) {
+            var p = provs[pid] || {};
+            var models = Object.keys(p.models || {});
+            var base = (p.settings && p.settings.baseURL) || "";
+            var bits = [pid + " · " + models.length + " 个模型"];
+            if (base) bits.push(esc(base));
+            if (apiKeyOf(p)) bits.push("已配置 Key");
+            html +=
+              '<div class="cprov-item" data-pid="' + esc(pid) + '">' +
+                '<div class="cprov-icon">' + esc((p.name || pid).slice(0, 2)) + '</div>' +
+                '<div class="cprov-meta">' +
+                  '<div class="cprov-name">' + esc(p.name || pid) + '</div>' +
+                  '<div class="cprov-id">' + esc(bits.join(" · ")) + '</div>' +
+                '</div>' +
+                '<button class="btn cprov-edit">编辑</button>' +
+              '</div>';
+          });
+          box.innerHTML = html;
+          Array.prototype.forEach.call(box.querySelectorAll(".cprov-edit"), function (btn) {
+            btn.addEventListener("click", function () {
+              openProviderForm(btn.closest(".cprov-item").getAttribute("data-pid"));
+            });
+          });
+        }
+
+        function addModelRow(mid, name, modelID) {
+          var row = document.createElement("div");
+          row.className = "model-edit-row";
+          row.innerHTML =
+            '<input type="text" class="pm-id" placeholder="模型 ID" value="' + esc(mid || '') + '">' +
+            '<input type="text" class="pm-name" placeholder="显示名" value="' + esc(name || '') + '">' +
+            '<input type="text" class="pm-real" placeholder="实际 modelID（可选）" value="' + esc(modelID || '') + '">' +
+            '<button class="mini-btn pm-del" title="删除模型">×</button>';
+          row.querySelector(".pm-del").addEventListener("click", function () {
+            $("pf-models").removeChild(row);
+          });
+          $("pf-models").appendChild(row);
+        }
+
+        function openProviderForm(pid) {
+          var provs = getCustomProviders();
+          var p = pid ? (provs[pid] || {}) : {};
+          state.editingPid = pid || null;
+          $("pf-id").value = pid || "";
+          $("pf-id").disabled = !!pid;
+          $("pf-name").value = p.name || "";
+          $("pf-package").value = p.package || "@opencode/ai/providers/openai-compatible";
+          var s = p.settings || {};
+          $("pf-baseurl").value = s.baseURL || "";
+          $("pf-apikey").value = "";
+          $("pf-keyhint").textContent = apiKeyOf(p)
+            ? "已配置 Key（不显示明文）；留空表示保留原 Key"
+            : "留空表示不设置 API Key";
+          $("pf-delete").hidden = !pid;
+          $("pf-models").innerHTML = "";
+          var models = p.models || {};
+          var mids = Object.keys(models);
+          if (!mids.length) {
+            addModelRow("", "", "");
+          } else {
+            mids.forEach(function (mid) {
+              var m = models[mid] || {};
+              addModelRow(mid, m.name || "", m.modelID || "");
+            });
+          }
+          $("cprov-form").classList.add("open");
+          $("cprov-form").scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+
+        function closeProviderForm() {
+          $("cprov-form").classList.remove("open");
+          state.editingPid = null;
+        }
+
+        function saveProvider() {
+          var pid = $("pf-id").value.trim();
+          if (!/^[A-Za-z0-9._-]+$/.test(pid)) {
+            notify("Provider ID 只能包含字母、数字、点、下划线、连字符", true);
+            return;
+          }
+          var provs = getCustomProviders();
+          var p = provs[pid] || {};
+          var name = $("pf-name").value.trim();
+          if (name) p.name = name; else delete p.name;
+          var pkg = $("pf-package").value.trim();
+          if (pkg) p.package = pkg; else delete p.package;
+
+          var s = {};
+          if (p.settings) {
+            Object.keys(p.settings).forEach(function (k) { s[k] = p.settings[k]; });
+          }
+          var base = $("pf-baseurl").value.trim();
+          if (base) s.baseURL = base; else delete s.baseURL;
+          var key = $("pf-apikey").value.trim();
+          if (key) {
+            s.apiKey = key;
+            if (s.apikey) delete s.apikey;
+          }
+          if (Object.keys(s).length) p.settings = s; else delete p.settings;
+
+          var models = {};
+          Array.prototype.forEach.call($("pf-models").querySelectorAll(".model-edit-row"), function (row) {
+            var mid = row.querySelector(".pm-id").value.trim();
+            if (!mid) return;
+            var m = {};
+            var mn = row.querySelector(".pm-name").value.trim();
+            var mr = row.querySelector(".pm-real").value.trim();
+            if (mn) m.name = mn;
+            if (mr) m.modelID = mr;
+            models[mid] = m;
+          });
+          p.models = models;
+          provs[pid] = p;
+
+          var nextConfig = JSON.parse(JSON.stringify(state.config));
+          nextConfig.providers = provs;
+          api("/api/settings/config", "POST", { config: nextConfig })
+            .then(function (d) {
+              state.config = nextConfig;
+              state.configText = JSON.stringify(nextConfig, null, 2);
+              $("config-editor").value = state.configText;
+              closeProviderForm();
+              renderCustomProviders();
+              notify("Provider 已保存（备份：" + d.backup + "）。点「重启 opencode 服务」后生效。");
+            })
+            .catch(function (e) { notify("保存失败：" + e.message, true); });
+        }
+
+        function deleteProvider() {
+          var pid = state.editingPid;
+          if (!pid) return;
+          if (!window.confirm("确定删除 Provider " + pid + "？保存前会自动备份配置文件。")) return;
+          var provs = getCustomProviders();
+          delete provs[pid];
+          var nextConfig = JSON.parse(JSON.stringify(state.config));
+          nextConfig.providers = provs;
+          api("/api/settings/config", "POST", { config: nextConfig })
+            .then(function (d) {
+              state.config = nextConfig;
+              state.configText = JSON.stringify(nextConfig, null, 2);
+              $("config-editor").value = state.configText;
+              closeProviderForm();
+              renderCustomProviders();
+              notify("已删除（备份：" + d.backup + "）。点「重启 opencode 服务」后生效。");
+            })
+            .catch(function (e) { notify("删除失败：" + e.message, true); });
+        }
+
         /* ---------- load / save ---------- */
         function load() {
           api("/api/settings")
@@ -563,8 +836,10 @@
               renderProviders();
               renderDefaultSelects();
               var config = d.opencode_config || {};
+              state.config = config;
               state.configText = JSON.stringify(config, null, 2);
               $("config-editor").value = state.configText;
+              renderCustomProviders();
               $("config-path").textContent = d.config_path || "";
               $("restart-oc").textContent = d.opencode_pid
                 ? "重启 opencode 服务 (PID " + d.opencode_pid + ")"
@@ -614,6 +889,16 @@
             notify("新会话默认模型已保存");
           });
         });
+
+        $("add-cprov").addEventListener("click", function () {
+          openProviderForm(null);
+        });
+        $("pf-cancel").addEventListener("click", closeProviderForm);
+        $("pf-add-model").addEventListener("click", function () {
+          addModelRow("", "", "");
+        });
+        $("pf-save").addEventListener("click", saveProvider);
+        $("pf-delete").addEventListener("click", deleteProvider);
 
         $("save-settings").addEventListener("click", function () {
           api("/api/settings", "POST", state.settings)
