@@ -12,6 +12,8 @@
     <style>
       .logout-btn { margin-left: auto; opacity: .65; font-size: 13px; }
       .logout-btn:hover { opacity: 1; }
+      .settings-btn { text-decoration: none; opacity: .75; }
+      .settings-btn:hover { opacity: 1; }
     </style>
   </head>
   <body>
@@ -36,10 +38,11 @@
             <div id="chat-title">选择一个会话</div>
             <div id="chat-sub"></div>
           </div>
-          <button id="model-btn" class="model-btn" title="切换模型">
+          <button id="model-btn" class="model-btn" title="切换当前会话模型">
             <span id="model-label">模型</span>
             <span class="caret">▾</span>
           </button>
+          <a href="/settings" class="icon-btn settings-btn" title="全局设置">⚙</a>
           <button id="abort" class="icon-btn stop" title="停止生成" hidden>■</button>
         </header>
 

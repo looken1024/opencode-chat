@@ -3,3 +3,4 @@
 __pycache__/
 *.pyc
 .web-nohup.log
+settings.json

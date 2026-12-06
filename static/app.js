@@ -816,33 +816,42 @@
         state.providers = (data && data.providers) || [];
         state.defaultModels = (data && data.default) || {};
         if (!state.model) {
-          var last = null;
-          try {
-            last = JSON.parse(
-              localStorage.getItem("occhat.model.last") || "null"
-            );
-          } catch (e) {
-            last = null;
+          var picked = null;
+          // Global default (set in Settings) wins for new sessions.
+          for (var pi = 0; pi < state.providers.length; pi++) {
+            var pv = state.providers[pi];
+            var dv = state.defaultModels[pv.id];
+            if (!dv) continue;
+            var exists = false;
+            for (var mi = 0; mi < (pv.models || []).length; mi++) {
+              if (pv.models[mi].id === dv) { exists = true; break; }
+            }
+            if (exists) {
+              picked = { providerID: pv.id, modelID: dv };
+              break;
+            }
           }
-          if (last && last.providerID && last.modelID) {
-            state.model = last;
-          } else {
+          if (!picked) {
+            var last = null;
+            try {
+              last = JSON.parse(
+                localStorage.getItem("occhat.model.last") || "null"
+              );
+            } catch (e) {
+              last = null;
+            }
+            if (last && last.providerID && last.modelID) picked = last;
+          }
+          if (!picked) {
             for (var i = 0; i < state.providers.length; i++) {
               var p = state.providers[i];
-              var d = state.defaultModels[p.id];
-              if (d) {
-                state.model = { providerID: p.id, modelID: d };
-                break;
-              }
               if (p.models && p.models.length) {
-                state.model = {
-                  providerID: p.id,
-                  modelID: p.models[0].id,
-                };
+                picked = { providerID: p.id, modelID: p.models[0].id };
                 break;
               }
             }
           }
+          state.model = picked;
         }
         updateModelLabel();
         if (!els.modelMenu.hidden) {

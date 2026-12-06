@@ -1,0 +1,644 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>全局设置 · OpenCode Chat</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23111118'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
+    />
+    <style>
+      :root {
+        --ink: #1b1b23;
+        --muted: #77778b;
+        --line: #e6e6ef;
+        --accent: #5b5bd6;
+        --accent-soft: #f0f0ff;
+        --bg: #f7f7fb;
+        --green: #16a34a;
+        --danger: #dc2626;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+        color: var(--ink);
+        background: var(--bg);
+        font-size: 14px;
+        line-height: 1.6;
+      }
+      a { color: inherit; text-decoration: none; }
+
+      /* ---------- top bar ---------- */
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        height: 60px;
+        padding: 0 32px;
+        background: #fff;
+        border-bottom: 1px solid var(--line);
+      }
+      .brand {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-weight: 700;
+        font-size: 18px;
+      }
+      .brand span { color: var(--accent); font-weight: 500; }
+      .topbar-title {
+        padding-left: 18px;
+        border-left: 1px solid var(--line);
+        font-weight: 600;
+        font-size: 15px;
+      }
+      .spacer { flex: 1; }
+      .link-btn {
+        padding: 7px 12px;
+        border-radius: 8px;
+        color: var(--muted);
+        cursor: pointer;
+        border: 0;
+        background: transparent;
+        font: inherit;
+      }
+      .link-btn:hover { background: var(--bg); color: var(--ink); }
+
+      /* ---------- layout ---------- */
+      .wrap { max-width: 1060px; margin: 0 auto; padding: 30px 32px 80px; }
+      .page-head { margin-bottom: 26px; }
+      .page-head h1 { margin: 0 0 6px; font-size: 24px; font-weight: 650; }
+      .page-head p { margin: 0; color: var(--muted); }
+
+      .card {
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        margin-bottom: 22px;
+        overflow: hidden;
+      }
+      .card-head {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 18px 22px;
+        border-bottom: 1px solid var(--line);
+      }
+      .card-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
+      .card-head .sub { color: var(--muted); font-size: 12px; }
+      .card-body { padding: 20px 22px; }
+
+      /* ---------- toggles ---------- */
+      .toggle {
+        position: relative;
+        display: inline-block;
+        width: 40px;
+        height: 22px;
+        flex: none;
+      }
+      .toggle input { opacity: 0; width: 0; height: 0; }
+      .slider {
+        position: absolute;
+        inset: 0;
+        background: #c9c9d6;
+        border-radius: 22px;
+        cursor: pointer;
+        transition: background .2s;
+      }
+      .slider::before {
+        content: "";
+        position: absolute;
+        width: 16px;
+        height: 16px;
+        left: 3px;
+        top: 3px;
+        background: #fff;
+        border-radius: 50%;
+        transition: transform .2s;
+      }
+      .toggle input:checked + .slider { background: var(--accent); }
+      .toggle input:checked + .slider::before { transform: translateX(18px); }
+
+      /* ---------- provider cards ---------- */
+      .providers { display: flex; flex-direction: column; gap: 14px; }
+      .provider {
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        overflow: hidden;
+        background: #fff;
+      }
+      .provider.off { opacity: .62; }
+      .provider-head {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 14px 16px;
+        cursor: pointer;
+      }
+      .provider-head:hover { background: #fafafe; }
+      .p-icon {
+        width: 34px;
+        height: 34px;
+        flex: none;
+        display: grid;
+        place-items: center;
+        border-radius: 9px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-family: ui-monospace, monospace;
+        font-weight: 700;
+        font-size: 14px;
+      }
+      .p-meta { min-width: 0; flex: 1; }
+      .p-name { font-weight: 600; font-size: 14px; }
+      .p-id {
+        color: var(--muted);
+        font-size: 12px;
+        font-family: ui-monospace, monospace;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .badge {
+        font-size: 11px;
+        padding: 2px 8px;
+        border-radius: 20px;
+        background: #f0f0f5;
+        color: var(--muted);
+        white-space: nowrap;
+      }
+      .badge.on { background: #eafbf0; color: var(--green); }
+      .chevron { color: var(--muted); transition: transform .2s; }
+      .provider.open .chevron { transform: rotate(90deg); }
+      .models { display: none; border-top: 1px solid var(--line); }
+      .provider.open .models { display: block; }
+      .model-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 16px 10px 62px;
+        border-bottom: 1px solid #f2f2f7;
+      }
+      .model-row:last-child { border-bottom: 0; }
+      .model-row.off { opacity: .5; }
+      .model-meta { flex: 1; min-width: 0; }
+      .model-name { font-size: 13px; font-weight: 550; }
+      .model-id {
+        font-size: 11px;
+        color: var(--muted);
+        font-family: ui-monospace, monospace;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .tag {
+        font-size: 10px;
+        padding: 1px 6px;
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        color: var(--muted);
+        background: #fafafe;
+      }
+      .model-row .toggle { transform: scale(.88); transform-origin: right center; }
+
+      /* ---------- default model ---------- */
+      .default-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+      }
+      .field label {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--muted);
+        margin-bottom: 6px;
+      }
+      select, textarea, input[type="text"], input[type="password"] {
+        width: 100%;
+        font: inherit;
+        color: var(--ink);
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: #fff;
+        outline: none;
+      }
+      select { height: 40px; padding: 0 10px; }
+      textarea {
+        padding: 14px;
+        min-height: 300px;
+        resize: vertical;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        line-height: 1.65;
+        background: #fbfbfe;
+      }
+      textarea:focus, select:focus, input:focus {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px rgba(91,91,214,.1);
+      }
+      .default-note {
+        margin-top: 12px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      /* ---------- buttons ---------- */
+      .btn {
+        height: 38px;
+        padding: 0 16px;
+        border-radius: 9px;
+        border: 1px solid var(--line);
+        background: #fff;
+        font: inherit;
+        font-weight: 550;
+        cursor: pointer;
+        transition: background .15s, border-color .15s;
+      }
+      .btn:hover { background: var(--bg); }
+      .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+      .btn.primary:hover { background: var(--accent-dark, #4a4ac4); }
+      .btn.danger { color: var(--danger); border-color: #fecaca; }
+      .btn.danger:hover { background: #fef2f2; }
+      .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .actions .spacer { flex: 1; }
+
+      /* ---------- notice ---------- */
+      .notice {
+        display: none;
+        margin-bottom: 18px;
+        padding: 11px 14px;
+        border-radius: 9px;
+        font-size: 13px;
+      }
+      .notice.ok { display: block; background: #ecfdf3; color: #166534; border: 1px solid #bbf7d0; }
+      .notice.err { display: block; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+
+      .empty {
+        padding: 30px;
+        text-align: center;
+        color: var(--muted);
+        background: #fafafe;
+        border-radius: 10px;
+      }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .hint-line { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
+
+      @media (max-width: 760px) {
+        .topbar { padding: 0 16px; }
+        .wrap { padding: 22px 16px 60px; }
+        .default-grid { grid-template-columns: 1fr; }
+        .model-row { padding-left: 16px; }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/">opencode<span>chat</span></a>
+      <div class="topbar-title">全局设置</div>
+      <div class="spacer"></div>
+      <button class="link-btn" id="logout">退出登录</button>
+    </header>
+
+    <div class="wrap">
+      <div class="page-head">
+        <h1>全局设置</h1>
+        <p>管理可用模型、新会话默认模型，以及 opencode 的 provider 配置。</p>
+      </div>
+
+      <div class="notice" id="notice"></div>
+
+      <!-- 1. availability -->
+      <section class="card">
+        <div class="card-head">
+          <h2>可用 Provider 与模型</h2>
+          <span class="sub">关闭后，聊天页模型列表不再显示</span>
+          <div class="spacer"></div>
+          <button class="btn primary" id="save-settings">保存更改</button>
+        </div>
+        <div class="card-body">
+          <div class="providers" id="providers">
+            <div class="empty">加载中…</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. default model -->
+      <section class="card">
+        <div class="card-head">
+          <h2>新会话默认模型</h2>
+          <span class="sub">只影响新建会话，不影响已有会话的选择</span>
+        </div>
+        <div class="card-body">
+          <div class="default-grid">
+            <div class="field">
+              <label for="default-provider">Provider</label>
+              <select id="default-provider"><option value="">未设置</option></select>
+            </div>
+            <div class="field">
+              <label for="default-model">模型</label>
+              <select id="default-model"><option value="">—</option></select>
+            </div>
+          </div>
+          <p class="default-note" id="default-note">
+            当前未设置全局默认模型，新会话将使用 opencode 的默认配置。
+          </p>
+        </div>
+      </section>
+
+      <!-- 3. opencode config -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Provider 配置</h2>
+          <span class="sub mono" id="config-path">—</span>
+        </div>
+        <div class="card-body">
+          <textarea id="config-editor" spellcheck="false"></textarea>
+          <p class="hint-line">
+            对应 opencode 的 <span class="mono">opencode.jsonc</span>。自定义 provider 写入后需要重启 opencode 才会生效；保存前会自动备份原文件。
+          </p>
+          <div class="actions" style="margin-top:16px">
+            <button class="btn primary" id="save-config">保存配置</button>
+            <div class="spacer"></div>
+            <button class="btn danger" id="restart-oc">重启 opencode 服务</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      (function () {
+        var $ = function (id) { return document.getElementById(id); };
+        var state = {
+          settings: { hidden_providers: [], hidden_models: [], default_model: null },
+          providers: [],
+          configText: ""
+        };
+
+        function notify(msg, isErr) {
+          var el = $("notice");
+          el.textContent = msg;
+          el.className = "notice " + (isErr ? "err" : "ok");
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          setTimeout(function () { el.className = "notice"; }, 5000);
+        }
+
+        function api(path, method, body) {
+          var opts = { method: method || "GET", headers: {} };
+          if (body !== undefined) {
+            opts.headers["Content-Type"] = "application/json";
+            opts.body = JSON.stringify(body);
+          }
+          return fetch(path, opts).then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (d) {
+              if (!res.ok) throw new Error(d.error || d.message || "请求失败");
+              return d;
+            });
+          });
+        }
+
+        /* ---------- render providers ---------- */
+        function modelKey(pid, mid) { return pid + "/" + mid; }
+
+        function renderProviders() {
+          var box = $("providers");
+          if (!state.providers.length) {
+            box.innerHTML = '<div class="empty">没有可用的 provider</div>';
+            return;
+          }
+          var hiddenP = state.settings.hidden_providers || [];
+          var hiddenM = state.settings.hidden_models || [];
+          var html = "";
+
+          state.providers.forEach(function (p, i) {
+            var pOff = hiddenP.indexOf(p.id) >= 0;
+            var tags = "";
+            if (p.connected) tags += '<span class="badge on">已连接</span>';
+            else tags += '<span class="badge">未连接</span>';
+            tags += '<span class="badge">' + (p.models.length) + ' 个模型</span>';
+
+            var rows = "";
+            p.models.forEach(function (m) {
+              var off = hiddenM.indexOf(modelKey(p.id, m.id)) >= 0;
+              var caps = "";
+              if (m.reasoning) caps += '<span class="tag">推理</span> ';
+              if (m.tool_call) caps += '<span class="tag">工具</span> ';
+              if (m.attachment) caps += '<span class="tag">附件</span>';
+              rows +=
+                '<div class="model-row' + (off ? " off" : "") + '" data-pid="' + esc(p.id) + '" data-mid="' + esc(m.id) + '">' +
+                  '<div class="model-meta">' +
+                    '<div class="model-name">' + esc(m.name) + '</div>' +
+                    '<div class="model-id">' + esc(m.id) + (m.context ? ' · ' + formatNum(m.context) + ' ctx' : '') + '</div>' +
+                  '</div>' +
+                  '<div>' + caps + '</div>' +
+                  '<label class="toggle" title="在聊天中可用">' +
+                    '<input type="checkbox" class="model-toggle" ' + (off ? "" : "checked") + '>' +
+                    '<span class="slider"></span>' +
+                  '</label>' +
+                '</div>';
+            });
+
+            html +=
+              '<div class="provider' + (pOff ? " off" : "") + (i === 0 ? " open" : "") + '" data-pid="' + esc(p.id) + '">' +
+                '<div class="provider-head">' +
+                  '<div class="p-icon">' + esc((p.name || p.id).slice(0, 2).toUpperCase()) + '</div>' +
+                  '<div class="p-meta">' +
+                    '<div class="p-name">' + esc(p.name) + '</div>' +
+                    '<div class="p-id">' + esc(p.id) + (p.source ? ' · ' + esc(p.source) : '') + '</div>' +
+                  '</div>' +
+                  tags +
+                  '<label class="toggle" title="启用 provider">' +
+                    '<input type="checkbox" class="provider-toggle" ' + (pOff ? "" : "checked") + '>' +
+                    '<span class="slider"></span>' +
+                  '</label>' +
+                  '<span class="chevron">›</span>' +
+                '</div>' +
+                '<div class="models">' + (rows || '<div class="empty" style="padding:18px">无模型</div>') + '</div>' +
+              '</div>';
+          });
+          box.innerHTML = html;
+
+          // expand / collapse
+          Array.prototype.forEach.call(box.querySelectorAll(".provider-head"), function (head) {
+            head.addEventListener("click", function (e) {
+              if (e.target.closest(".toggle")) return;
+              head.parentNode.classList.toggle("open");
+            });
+          });
+
+          // provider toggle
+          Array.prototype.forEach.call(box.querySelectorAll(".provider-toggle"), function (el) {
+            el.addEventListener("change", function () {
+              var pid = el.closest(".provider").getAttribute("data-pid");
+              var arr = state.settings.hidden_providers || [];
+              var idx = arr.indexOf(pid);
+              if (el.checked && idx >= 0) arr.splice(idx, 1);
+              if (!el.checked && idx < 0) arr.push(pid);
+              state.settings.hidden_providers = arr;
+              el.closest(".provider").classList.toggle("off", !el.checked);
+            });
+          });
+
+          // model toggle
+          Array.prototype.forEach.call(box.querySelectorAll(".model-toggle"), function (el) {
+            el.addEventListener("change", function () {
+              var row = el.closest(".model-row");
+              var key = modelKey(row.getAttribute("data-pid"), row.getAttribute("data-mid"));
+              var arr = state.settings.hidden_models || [];
+              var idx = arr.indexOf(key);
+              if (el.checked && idx >= 0) arr.splice(idx, 1);
+              if (!el.checked && idx < 0) arr.push(key);
+              state.settings.hidden_models = arr;
+              row.classList.toggle("off", !el.checked);
+            });
+          });
+        }
+
+        /* ---------- default model selects ---------- */
+        function renderDefaultSelects() {
+          var pSel = $("default-provider");
+          var mSel = $("default-model");
+          var dm = state.settings.default_model || {};
+          var pOpts = '<option value="">未设置</option>';
+          state.providers.forEach(function (p) {
+            pOpts += '<option value="' + esc(p.id) + '"' + (dm.providerID === p.id ? " selected" : "") + '>' + esc(p.name) + '</option>';
+          });
+          pSel.innerHTML = pOpts;
+          fillModels(dm.providerID || "", dm.modelID || "");
+          updateDefaultNote();
+        }
+
+        function fillModels(pid, selectedId) {
+          var mSel = $("default-model");
+          var p = null;
+          for (var i = 0; i < state.providers.length; i++) {
+            if (state.providers[i].id === pid) { p = state.providers[i]; break; }
+          }
+          var html = '<option value="">—</option>';
+          if (p) {
+            p.models.forEach(function (m) {
+              html += '<option value="' + esc(m.id) + '"' + (m.id === selectedId ? " selected" : "") + '>' + esc(m.name) + '</option>';
+            });
+          }
+          mSel.innerHTML = html;
+        }
+
+        function updateDefaultNote() {
+          var dm = state.settings.default_model;
+          var note = $("default-note");
+          if (dm && dm.providerID && dm.modelID) {
+            note.textContent = "当前默认：" + dm.providerID + " / " + dm.modelID;
+          } else {
+            note.textContent = "当前未设置全局默认模型，新会话将使用 opencode 的默认配置。";
+          }
+        }
+
+        function esc(s) {
+          return String(s == null ? "" : s)
+            .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+        }
+
+        function formatNum(n) {
+          if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+          if (n >= 1000) return Math.round(n / 1000) + "K";
+          return String(n);
+        }
+
+        /* ---------- load / save ---------- */
+        function load() {
+          api("/api/settings")
+            .then(function (d) {
+              state.settings = d.settings || state.settings;
+              state.providers = d.providers || [];
+              renderProviders();
+              renderDefaultSelects();
+              var config = d.opencode_config || {};
+              state.configText = JSON.stringify(config, null, 2);
+              $("config-editor").value = state.configText;
+              $("config-path").textContent = d.config_path || "";
+              $("restart-oc").textContent = d.opencode_pid
+                ? "重启 opencode 服务 (PID " + d.opencode_pid + ")"
+                : "重启 opencode 服务";
+            })
+            .catch(function (e) { notify("加载失败：" + e.message, true); });
+        }
+
+        $("default-provider").addEventListener("change", function () {
+          fillModels(this.value, "");
+          var pid = this.value;
+          var mid = $("default-model").value;
+          if (pid && mid) {
+            state.settings.default_model = { providerID: pid, modelID: mid };
+          } else {
+            state.settings.default_model = null;
+          }
+          updateDefaultNote();
+        });
+
+        $("default-model").addEventListener("change", function () {
+          var pid = $("default-provider").value;
+          var mid = this.value;
+          if (pid && mid) {
+            state.settings.default_model = { providerID: pid, modelID: mid };
+          } else {
+            state.settings.default_model = null;
+          }
+          updateDefaultNote();
+        });
+
+        $("save-settings").addEventListener("click", function () {
+          api("/api/settings", "POST", state.settings)
+            .then(function () { notify("可用性设置已保存，聊天页刷新后生效"); })
+            .catch(function (e) { notify("保存失败：" + e.message, true); });
+        });
+
+        $("save-config").addEventListener("click", function () {
+          var text = $("config-editor").value;
+          var config;
+          try {
+            config = JSON.parse(text);
+          } catch (e) {
+            notify("配置不是合法 JSON：" + e.message, true);
+            return;
+          }
+          if (!window.confirm("保存 opencode 配置？原文件会自动备份，重启服务后生效。")) return;
+          api("/api/settings/config", "POST", { config: config })
+            .then(function (d) {
+              notify("配置已保存（备份：" + d.backup + "），重启 opencode 后生效");
+            })
+            .catch(function (e) { notify("保存失败：" + e.message, true); });
+        });
+
+        $("restart-oc").addEventListener("click", function () {
+          if (!window.confirm("确定重启 opencode 服务？正在进行的请求可能被中断。")) return;
+          var btn = $("restart-oc");
+          btn.disabled = true;
+          btn.textContent = "重启中…";
+          api("/api/settings/restart", "POST", {})
+            .then(function (d) {
+              notify(d.message || "重启完成");
+              setTimeout(load, 1200);
+            })
+            .catch(function (e) { notify("重启失败：" + e.message, true); })
+            .then(function () {
+              btn.disabled = false;
+              btn.textContent = "重启 opencode 服务";
+            });
+        });
+
+        $("logout").addEventListener("click", function () {
+          fetch("/api/logout", { method: "POST" })
+            .then(function () { location.replace("/login"); })
+            .catch(function () { location.replace("/login"); });
+        });
+
+        load();
+      })();
+    </script>
+  </body>
+</html>
