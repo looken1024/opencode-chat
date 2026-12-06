@@ -2,3 +2,4 @@
 .opencode-serve.pid
 __pycache__/
 *.pyc
+.web-nohup.log
