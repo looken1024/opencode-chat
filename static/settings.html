@@ -266,6 +266,7 @@
       .btn.danger:hover { background: #fef2f2; }
       .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
       .actions .spacer { flex: 1; }
+      .save-state { font-size: 12px; color: var(--muted); }
 
       /* ---------- notice ---------- */
       .notice {
@@ -347,6 +348,10 @@
           <p class="default-note" id="default-note">
             当前未设置全局默认模型，新会话将使用 opencode 的默认配置。
           </p>
+          <div class="actions" style="margin-top:12px">
+            <button class="btn primary" id="save-default">保存默认模型</button>
+            <span class="save-state" id="default-save-state"></span>
+          </div>
         </div>
       </section>
 
@@ -568,27 +573,46 @@
             .catch(function (e) { notify("加载失败：" + e.message, true); });
         }
 
-        $("default-provider").addEventListener("change", function () {
-          fillModels(this.value, "");
-          var pid = this.value;
+        function readDefaultFromDom() {
+          var pid = $("default-provider").value;
           var mid = $("default-model").value;
-          if (pid && mid) {
-            state.settings.default_model = { providerID: pid, modelID: mid };
-          } else {
-            state.settings.default_model = null;
-          }
+          return pid && mid ? { providerID: pid, modelID: mid } : null;
+        }
+
+        function persistDefault() {
+          state.settings.default_model = readDefaultFromDom();
+          var st = $("default-save-state");
+          st.textContent = "保存中…";
+          return api("/api/settings", "POST", state.settings)
+            .then(function () {
+              updateDefaultNote();
+              st.textContent = "✓ 已保存";
+            })
+            .catch(function (e) {
+              st.textContent = "保存失败";
+              notify("默认模型保存失败：" + e.message, true);
+            });
+        }
+
+        $("default-provider").addEventListener("change", function () {
+          // 切换 provider 时，若该 provider 下有曾保存的模型则保留，否则不改动默认模型
+          var current = state.settings.default_model;
+          var keep = current && current.providerID === this.value ? current.modelID : "";
+          fillModels(this.value, keep);
           updateDefaultNote();
         });
 
         $("default-model").addEventListener("change", function () {
-          var pid = $("default-provider").value;
-          var mid = this.value;
-          if (pid && mid) {
-            state.settings.default_model = { providerID: pid, modelID: mid };
-          } else {
-            state.settings.default_model = null;
-          }
+          var dm = readDefaultFromDom();
+          state.settings.default_model = dm;
           updateDefaultNote();
+          $("default-save-state").textContent = "待保存";
+        });
+
+        $("save-default").addEventListener("click", function () {
+          persistDefault().then(function () {
+            notify("新会话默认模型已保存");
+          });
         });
 
         $("save-settings").addEventListener("click", function () {
