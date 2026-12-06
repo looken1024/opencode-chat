@@ -1192,11 +1192,22 @@
       if (dir === "up") m.scrollTop = 0;
       else m.scrollTop = m.scrollHeight;
     });
-    document.addEventListener("click", function () {
+    document.addEventListener("click", function (e) {
       if (!els.modelMenu.hidden) closeModelMenu();
+      // 移动端：会话列表展开时，点击列表外部任意区域自动收起
+      if (els.sidebar.classList.contains("open") && e.target) {
+        var inSidebar = e.target.closest && e.target.closest("#sidebar");
+        var onToggle = e.target.closest && e.target.closest("#toggle-sidebar");
+        if (!inSidebar && !onToggle) {
+          els.sidebar.classList.remove("open");
+        }
+      }
     });
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && !els.modelMenu.hidden) closeModelMenu();
+      if (e.key === "Escape" && els.sidebar.classList.contains("open")) {
+        els.sidebar.classList.remove("open");
+      }
     });
   }
 

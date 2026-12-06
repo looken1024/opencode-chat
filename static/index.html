@@ -2,7 +2,13 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="OpenCode Chat" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="theme-color" content="#111118" />
     <title>OpenCode Chat</title>
     <link rel="stylesheet" href="/style.css" />
     <link
@@ -10,6 +16,7 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23111118'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
     />
     <style>
+      * { touch-action: pan-x pan-y; } /* 移动端禁止双指缩放，保留正常滚动 */
       .logout-btn { margin-left: auto; opacity: .65; font-size: 13px; }
       .logout-btn:hover { opacity: 1; }
       .settings-btn { text-decoration: none; opacity: .75; }

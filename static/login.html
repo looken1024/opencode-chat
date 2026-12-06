@@ -2,7 +2,13 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="OpenCode Chat" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="theme-color" content="#111118" />
     <title>登录 · OpenCode Chat</title>
     <link
       rel="icon"
@@ -16,7 +22,7 @@
         --accent: #5b5bd6;
         --accent-dark: #4a4ac4;
       }
-      * { box-sizing: border-box; }
+      * { box-sizing: border-box; touch-action: pan-x pan-y; }
       html, body { height: 100%; margin: 0; }
       body {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
