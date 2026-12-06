@@ -256,7 +256,9 @@ class Handler(BaseHTTPRequestHandler):
     def _send_settings(self):
         settings = _load_settings()
         opencode_cfg = _load_opencode_config()
-        config_providers = set((opencode_cfg.get("providers") or {}).keys())
+        config_providers = set((opencode_cfg.get("provider") or {}).keys()) | set(
+            (opencode_cfg.get("providers") or {}).keys()
+        )
         status, raw = oc_request("GET", "/provider", timeout=30)
         providers = []
         connected = []
