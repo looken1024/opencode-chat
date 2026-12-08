@@ -14,6 +14,9 @@
     empty: $("#empty"),
     input: $("#input"),
     send: $("#send"),
+    attachBtn: $("#attach-btn"),
+    fileInput: $("#file-input"),
+    attachmentList: $("#attachment-list"),
     chatTitle: $("#chat-title"),
     chatSub: $("#chat-sub"),
     abort: $("#abort"),
@@ -27,6 +30,7 @@
     modelList: $("#model-list"),
     scrollJump: $("#scroll-jump"),
     scrollJumpIcon: $("#scroll-jump-icon"),
+    statusBanner: $("#status-banner"),
   };
 
   var PAGE_SIZE = 50;
@@ -49,6 +53,17 @@
     loadingMore: false,
     messagesPromise: null,
     pendingUser: null, // optimistic user message awaiting server echo
+    questions: [], // pending question requests
+    questionDrafts: {}, // requestID -> { [qIndex]: {selected:[], custom:""} }
+    attachments: [], // pending attachments for the next message
+    autoCompact: null, // { enabled, tokens, kb } from /api/auto-compact
+    recovering: false, // upstream service is restarting; polling for recovery
+    resyncing: false, // a data resync is in flight
+    ocInstance: null, // identity of the connected opencode process (for restart detection)
+    lastErrorAt: 0, // debounce duplicate session.error events
+    lastSendAt: 0, // when the current turn was sent (to associate errors)
+    sessionStatus: {}, // sessionID -> { type, message, action, next, attempt }
+    statusKey: "", // last applied status, to avoid needless re-renders
   };
 
   // ---------------------------------------------------------------- utils
@@ -60,28 +75,258 @@
       .replace(/"/g, "&quot;");
   }
 
-  // Minimal, safe markdown: fenced code blocks, inline code, bold.
-  function renderMarkdown(text) {
-    var src = String(text == null ? "" : text);
-    var out = "";
-    var parts = src.split(/```/);
-    for (var i = 0; i < parts.length; i++) {
-      var seg = parts[i];
-      if (i % 2 === 1) {
-        // code block; strip an optional language line
-        var nl = seg.indexOf("\n");
-        var code = nl >= 0 ? seg.slice(nl + 1) : seg;
-        out += "<pre><code>" + escapeHtml(code.replace(/\n$/, "")) + "</code></pre>";
-      } else {
-        var html = escapeHtml(seg);
-        html = html.replace(/`([^`\n]+)`/g, function (_, c) {
-          return "<code>" + c + "</code>";
-        });
-        html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-        out += html;
+  // Dependency-free markdown renderer. Text is HTML-escaped before any inline
+  // formatting, so model output cannot inject raw markup. Supports headings,
+  // lists (incl. nested + task lists), fenced code, blockquotes, tables,
+  // links, images, emphasis, strikethrough and line breaks.
+  function safeUrl(u) {
+    var s = String(u == null ? "" : u);
+    var probe = s.replace(/\s+/g, "").toLowerCase();
+    if (!/^[a-z][a-z0-9+.-]*:/.test(probe)) return s; // relative path / anchor
+    if (/^(https?:|mailto:|tel:)/.test(probe)) return s;
+    return "#";
+  }
+
+  function renderInline(s) {
+    var store = [];
+    s = s.replace(/`([^`]+)`/g, function (_, c) {
+      store.push("<code>" + c + "</code>");
+      return "\u0000" + (store.length - 1) + "\u0000";
+    });
+    s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, function (_, alt, url) {
+      return '<img alt="' + alt + '" src="' + safeUrl(url) + '">';
+    });
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, function (_, txt, url) {
+      return (
+        '<a href="' + safeUrl(url) + '" target="_blank" rel="noopener noreferrer">' +
+        txt +
+        "</a>"
+      );
+    });
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    s = s.replace(/(^|[^_\w])_([^_\n]+)_(?!\w)/g, "$1<em>$2</em>");
+    s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+    s = s.replace(/\u0000(\d+)\u0000/g, function (_, i) {
+      return store[+i];
+    });
+    return s.replace(/\n/g, "<br>");
+  }
+
+  function renderInlineText(raw) {
+    return renderInline(escapeHtml(raw));
+  }
+
+  function renderListHtml(box) {
+    var tag = box.ordered ? "ol" : "ul";
+    var h = "<" + tag + ">";
+    for (var i = 0; i < box.items.length; i++) {
+      var node = box.items[i];
+      h += "<li>";
+      if (node.task != null) {
+        h += '<input type="checkbox" disabled' + (node.task ? " checked" : "") + "> ";
       }
+      h += node.content;
+      for (var j = 0; j < node.children.length; j++) {
+        h += renderListHtml(node.children[j]);
+      }
+      h += "</li>";
     }
-    return out;
+    return h + "</" + tag + ">";
+  }
+
+  function renderList(items) {
+    var root = { ordered: false, items: [] };
+    var stack = [{ indent: -1, box: root }];
+    var last = null;
+    for (var k = 0; k < items.length; k++) {
+      var it = items[k];
+      while (stack.length > 1 && it.indent < stack[stack.length - 1].indent) {
+        stack.pop();
+      }
+      var top = stack[stack.length - 1];
+      var box;
+      if (it.indent > top.indent) {
+        if (top.indent === -1) {
+          root.ordered = it.ordered;
+          box = root;
+        } else {
+          box = { ordered: it.ordered, items: [] };
+          last.children.push(box);
+        }
+        stack.push({ indent: it.indent, box: box });
+      } else {
+        box = top.box;
+      }
+      var node = { content: renderInlineText(it.content), task: it.task, children: [] };
+      box.items.push(node);
+      last = node;
+    }
+    return renderListHtml(root);
+  }
+
+  function splitRow(line) {
+    var s = line.trim();
+    if (s.charAt(0) === "|") s = s.slice(1);
+    if (s.charAt(s.length - 1) === "|") s = s.slice(0, -1);
+    var cells = s.split("|");
+    for (var i = 0; i < cells.length; i++) cells[i] = cells[i].trim();
+    return cells;
+  }
+
+  function isTableSep(line) {
+    return /\|/.test(line) && /^[\s:|-]+$/.test(line) && /-/.test(line);
+  }
+
+  function renderMarkdown(text) {
+    var src = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+    var lines = src.split("\n");
+    var out = [];
+    var i = 0;
+    var n = lines.length;
+
+    function isBlockStart(line, idx) {
+      if (/^\s*(#{1,6})\s+/.test(line)) return true;
+      if (/^\s*(```+|~~~+)/.test(line)) return true;
+      if (/^\s*>/.test(line)) return true;
+      if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) return true;
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) return true;
+      if (line.indexOf("|") >= 0 && idx + 1 < n && isTableSep(lines[idx + 1]))
+        return true;
+      return false;
+    }
+
+    while (i < n) {
+      var line = lines[i];
+
+      var fence = line.match(/^\s*(```+|~~~+)\s*([\w#+.-]*)\s*$/);
+      if (fence) {
+        var lang = fence[2] || "";
+        var code = [];
+        i++;
+        while (i < n && !/^\s*(```+|~~~+)\s*$/.test(lines[i])) {
+          code.push(lines[i]);
+          i++;
+        }
+        if (i < n) i++;
+        out.push(
+          "<pre><code" +
+            (lang ? ' class="language-' + escapeHtml(lang) + '"' : "") +
+            ">" +
+            escapeHtml(code.join("\n")) +
+            "</code></pre>"
+        );
+        continue;
+      }
+
+      if (/^\s*$/.test(line)) {
+        i++;
+        continue;
+      }
+
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+        out.push("<hr>");
+        i++;
+        continue;
+      }
+
+      var heading = line.match(/^\s*(#{1,6})\s+(.*?)\s*#*\s*$/);
+      if (heading) {
+        var lvl = heading[1].length;
+        out.push(
+          "<h" + lvl + ">" + renderInlineText(heading[2]) + "</h" + lvl + ">"
+        );
+        i++;
+        continue;
+      }
+
+      if (/^\s*>/.test(line)) {
+        var quote = [];
+        while (i < n && /^\s*>/.test(lines[i])) {
+          quote.push(lines[i].replace(/^\s*>\s?/, ""));
+          i++;
+        }
+        out.push("<blockquote>" + renderMarkdown(quote.join("\n")) + "</blockquote>");
+        continue;
+      }
+
+      if (line.indexOf("|") >= 0 && i + 1 < n && isTableSep(lines[i + 1])) {
+        var head = splitRow(line);
+        var aligns = splitRow(lines[i + 1]).map(function (c) {
+          if (/^:-+:$/.test(c)) return "center";
+          if (/^-+:$/.test(c)) return "right";
+          if (/^:-+$/.test(c)) return "left";
+          return "";
+        });
+        i += 2;
+        var rows = [];
+        while (i < n && lines[i].indexOf("|") >= 0 && !/^\s*$/.test(lines[i])) {
+          rows.push(splitRow(lines[i]));
+          i++;
+        }
+        var th = "";
+        for (var c = 0; c < head.length; c++) {
+          th +=
+            "<th" +
+            (aligns[c] ? ' style="text-align:' + aligns[c] + '"' : "") +
+            ">" +
+            renderInlineText(head[c]) +
+            "</th>";
+        }
+        var tb = "";
+        for (var r = 0; r < rows.length; r++) {
+          tb += "<tr>";
+          for (var cc = 0; cc < head.length; cc++) {
+            tb +=
+              "<td" +
+              (aligns[cc] ? ' style="text-align:' + aligns[cc] + '"' : "") +
+              ">" +
+              renderInlineText(rows[r][cc] || "") +
+              "</td>";
+          }
+          tb += "</tr>";
+        }
+        out.push(
+          "<table><thead><tr>" + th + "</tr></thead><tbody>" + tb + "</tbody></table>"
+        );
+        continue;
+      }
+
+      if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
+        var items = [];
+        while (i < n && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
+          var m = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+          var indent = m[1].replace(/\t/g, "    ").length;
+          var content = m[3];
+          var task = null;
+          var tm = content.match(/^\[([ xX])\]\s+(.*)$/);
+          if (tm) {
+            task = tm[1].toLowerCase() === "x";
+            content = tm[2];
+          }
+          items.push({
+            indent: indent,
+            ordered: /^\d/.test(m[2]),
+            content: content,
+            task: task,
+          });
+          i++;
+        }
+        out.push(renderList(items));
+        continue;
+      }
+
+      var para = [line];
+      i++;
+      while (i < n && !/^\s*$/.test(lines[i]) && !isBlockStart(lines[i], i)) {
+        para.push(lines[i]);
+        i++;
+      }
+      out.push("<p>" + renderInlineText(para.join("\n")) + "</p>");
+    }
+
+    return out.join("\n");
   }
 
   function api(path, options) {
@@ -132,6 +377,60 @@
     return null;
   }
 
+  function truncateTitle(s, n) {
+    s = String(s || "").replace(/\s+/g, " ").trim();
+    if (!s) return "";
+    return s.length > n ? s.slice(0, n) + "…" : s;
+  }
+
+  function lastUserKey(id) {
+    return "occhat.lastUser." + id;
+  }
+
+  function getLastUserText(id) {
+    if (!id) return "";
+    try {
+      return localStorage.getItem(lastUserKey(id)) || "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function setLastUserText(id, text) {
+    if (!id) return;
+    var t = truncateTitle(text, 60);
+    if (!t) return;
+    try {
+      localStorage.setItem(lastUserKey(id), t);
+    } catch (e) {}
+  }
+
+  function deriveLastUserFromMessages() {
+    for (var i = state.order.length - 1; i >= 0; i--) {
+      var msg = state.messages[state.order[i]];
+      if (!msg || !msg.info || msg.info.role !== "user") continue;
+      var t = "";
+      var order = msg.partOrder || [];
+      for (var j = 0; j < order.length; j++) {
+        var p = msg.parts[order[j]];
+        if (p && p.type === "text" && p.text && !p.synthetic) t += (t ? "\n" : "") + p.text;
+      }
+      t = truncateTitle(t, 60);
+      if (t && state.currentId) {
+        setLastUserText(state.currentId, t);
+        return t;
+      }
+    }
+    return "";
+  }
+
+  function sessionDisplayTitle(s) {
+    if (!s) return "未命名会话";
+    var last = getLastUserText(s.id);
+    if (last) return last;
+    return s.title || "未命名会话";
+  }
+
   function renderSessions() {
     var html = "";
     if (!state.sessions.length) {
@@ -139,7 +438,7 @@
     } else {
       for (var i = 0; i < state.sessions.length; i++) {
         var s = state.sessions[i];
-        var title = s.title || "未命名会话";
+        var title = sessionDisplayTitle(s);
         var active = s.id === state.currentId ? " active" : "";
         html +=
           '<div class="session-item' +
@@ -165,6 +464,23 @@
   }
 
   function sortSessions() {
+    // Guard against the same session being added twice: the optimistic
+    // `unshift` after creating a session and the SSE `session.created` event
+    // can race, which would otherwise show duplicate entries in the sidebar.
+    var seen = {};
+    var unique = [];
+    for (var i = 0; i < state.sessions.length; i++) {
+      var s = state.sessions[i];
+      if (!s || !s.id) continue;
+      if (Object.prototype.hasOwnProperty.call(seen, s.id)) {
+        var at = seen[s.id];
+        unique[at] = Object.assign({}, unique[at], s);
+      } else {
+        seen[s.id] = unique.length;
+        unique.push(s);
+      }
+    }
+    state.sessions = unique;
     state.sessions.sort(function (a, b) {
       var ta = (a.time && a.time.updated) || 0;
       var tb = (b.time && b.time.updated) || 0;
@@ -195,20 +511,76 @@
       });
   }
 
+  // Merge fresh session metadata into the current list without disturbing the
+  // local last-user naming or the current selection.
+  function mergeSessions(list) {
+    if (!Array.isArray(list)) return;
+    var byId = {};
+    for (var i = 0; i < state.sessions.length; i++) {
+      byId[state.sessions[i].id] = state.sessions[i];
+    }
+    for (var j = 0; j < list.length; j++) {
+      var s = list[j];
+      if (byId[s.id]) Object.assign(byId[s.id], s);
+      else state.sessions.push(s);
+    }
+    // drop sessions that no longer exist
+    var keep = {};
+    for (var k = 0; k < list.length; k++) keep[list[k].id] = true;
+    state.sessions = state.sessions.filter(function (x) {
+      return keep[x.id];
+    });
+    sortSessions();
+  }
+
   function scheduleRefreshSessions() {
     if (state.titleTimer) return;
     state.titleTimer = setTimeout(function () {
       state.titleTimer = null;
       api("/api/sessions")
         .then(function (list) {
-          if (!Array.isArray(list)) return;
-          state.sessions = list;
-          sortSessions();
+          mergeSessions(list);
           renderSessions();
           updateHeader();
         })
         .catch(function () {});
     }, 700);
+  }
+
+  function fmtWan(n) {
+    n = Number(n) || 0;
+    if (n >= 10000) return (n / 10000).toFixed(1) + "万";
+    return n.toLocaleString();
+  }
+
+  function currentContextTokens() {
+    for (var i = state.order.length - 1; i >= 0; i--) {
+      var msg = state.messages[state.order[i]];
+      if (!msg || !msg.info || msg.info.role !== "assistant") continue;
+      var tk = msg.info.tokens || {};
+      var t = tk.total;
+      if (t == null) {
+        var c = tk.cache || {};
+        t =
+          (tk.input || 0) +
+          (tk.output || 0) +
+          (tk.reasoning || 0) +
+          (c.read || 0) +
+          (c.write || 0);
+      }
+      t = Number(t) || 0;
+      if (t > 0) return t;
+    }
+    return 0;
+  }
+
+  function loadAutoCompact() {
+    api("/api/auto-compact")
+      .then(function (d) {
+        state.autoCompact = d;
+        updateHeader();
+      })
+      .catch(function () {});
   }
 
   function updateHeader() {
@@ -218,11 +590,23 @@
       els.chatSub.textContent = "";
       return;
     }
-    els.chatTitle.textContent = s.title || "未命名会话";
+    els.chatTitle.textContent = sessionDisplayTitle(s);
     var bits = [];
+    var ctx = currentContextTokens();
+    if (ctx) {
+      var label = "上下文 " + fmtWan(ctx);
+      if (
+        state.autoCompact &&
+        state.autoCompact.enabled &&
+        state.autoCompact.tokens
+      ) {
+        label += " / " + fmtWan(state.autoCompact.tokens);
+      }
+      bits.push(label);
+    }
     if (s.tokens) {
-      var t = (s.tokens.input || 0) + (s.tokens.output || 0);
-      if (t) bits.push(t.toLocaleString() + " tokens");
+      var cum = (s.tokens.input || 0) + (s.tokens.output || 0);
+      if (cum) bits.push("累计 " + fmtWan(cum));
     }
     if (typeof s.cost === "number" && s.cost > 0) {
       bits.push("$" + s.cost.toFixed(4));
@@ -241,6 +625,7 @@
     state.order = [];
     state.messages = {};
     state.busy = false;
+    state.lastErrorAt = 0;
     state.messageLimit = PAGE_SIZE;
     state.hasMore = false;
     state.loadingMore = false;
@@ -248,14 +633,21 @@
     renderSessions();
     updateHeader();
     renderMessages(true);
+    applySessionStatus();
+    loadSessionStatus();
     closeModelMenu();
     els.sidebar.classList.remove("open");
+    renderQuestionPanel();
     els.input.focus();
 
     return loadSessionMessages(id, PAGE_SIZE, false);
   }
 
-  function loadSessionMessages(id, limit, append) {
+  function loadSessionMessages(id, limit, append, opts) {
+    opts = opts || {};
+    var preserveScroll = !!opts.preserveScroll;
+    var prevTop = els.messages.scrollTop;
+    var prevNearBottom = isNearBottom();
     if (!append) {
       state.messageLimit = limit;
       state.hasMore = false;
@@ -278,6 +670,9 @@
         state.messageLimit = limit;
         state.hasMore = arr.length >= limit;
         state.loadingMore = false;
+        if (!getLastUserText(id)) deriveLastUserFromMessages();
+        renderSessions();
+        updateHeader();
         if (append) {
           state.stickToBottom = false;
           renderMessages(false);
@@ -287,6 +682,18 @@
           m.scrollTop = 0;
           m.style.scrollBehavior = prev || "";
           updateScrollJump();
+        } else if (preserveScroll) {
+          // Refresh data in place (e.g. after a service restart): keep the
+          // user's reading position instead of snapping to the bottom.
+          state.stickToBottom = prevNearBottom;
+          renderMessages(false);
+          if (!prevNearBottom) {
+            var mm = els.messages;
+            var pb = mm.style.scrollBehavior;
+            mm.style.scrollBehavior = "auto";
+            mm.scrollTop = prevTop;
+            mm.style.scrollBehavior = pb || "";
+          }
         } else {
           renderMessages(true);
         }
@@ -315,7 +722,309 @@
     );
   }
 
+  // ---------------------------------------------------------- attachments
+  var MAX_FILE_BYTES = 20 * 1024 * 1024;
+  var MAX_TOTAL_BYTES = 30 * 1024 * 1024;
+  var MAX_TEXT_INLINE = 200 * 1024;
+  var TEXT_EXTS = {
+    txt: "", log: "", md: "markdown", markdown: "markdown", json: "json",
+    js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "jsx",
+    ts: "typescript", tsx: "tsx", py: "python", rb: "ruby", go: "go",
+    rs: "rust", java: "java", kt: "kotlin", c: "c", h: "c", cpp: "cpp",
+    cc: "cpp", hpp: "cpp", cs: "csharp", php: "php", swift: "swift",
+    sh: "bash", bash: "bash", zsh: "bash", yaml: "yaml", yml: "yaml",
+    toml: "toml", ini: "ini", cfg: "ini", csv: "csv", tsv: "csv",
+    html: "html", htm: "html", xml: "xml", css: "css", scss: "scss",
+    less: "less", sql: "sql", vue: "vue", r: "r", lua: "lua", pl: "perl",
+    dart: "dart", scala: "scala", gradle: "groovy",
+  };
+  var TEXT_MIMES = {
+    "application/json": 1, "application/xml": 1, "application/javascript": 1,
+    "application/x-javascript": 1, "application/x-sh": 1, "application/yaml": 1,
+    "application/x-yaml": 1, "application/toml": 1, "application/sql": 1,
+  };
+
+  function formatSize(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
+  function fileExt(name) {
+    var s = String(name || "").toLowerCase();
+    var dot = s.lastIndexOf(".");
+    if (dot < 0) return s;
+    return s.slice(dot + 1);
+  }
+
+  function isTextFile(mime, ext) {
+    mime = String(mime || "").toLowerCase();
+    if (mime.indexOf("text/") === 0) return true;
+    if (TEXT_MIMES[mime]) return true;
+    return Object.prototype.hasOwnProperty.call(TEXT_EXTS, ext);
+  }
+
+  function readAsDataURL(file) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () {
+        resolve(fr.result);
+      };
+      fr.onerror = function () {
+        reject(fr.error || new Error("读取失败"));
+      };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  function readAsText(file) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () {
+        resolve(String(fr.result || ""));
+      };
+      fr.onerror = function () {
+        reject(fr.error || new Error("读取失败"));
+      };
+      fr.readAsText(file);
+    });
+  }
+
+  function addFiles(list) {
+    if (!list || !list.length || state.sending) return;
+    var files = [];
+    for (var i = 0; i < list.length; i++) if (list[i]) files.push(list[i]);
+    var chain = Promise.resolve();
+    files.forEach(function (file) {
+      chain = chain.then(function () {
+        return addOneFile(file);
+      });
+    });
+  }
+
+  function addOneFile(file) {
+    return new Promise(function (resolve) {
+      var name = file.name || "粘贴图片-" + Date.now() + ".png";
+      var mime = file.type || "";
+      var size = file.size || 0;
+      var total = size;
+      for (var i = 0; i < state.attachments.length; i++) {
+        total += state.attachments[i].size || 0;
+      }
+      if (size > MAX_FILE_BYTES) {
+        alert("文件太大：" + name + "（上限 " + formatSize(MAX_FILE_BYTES) + "）");
+        resolve();
+        return;
+      }
+      if (total > MAX_TOTAL_BYTES) {
+        alert("附件总大小超过 " + formatSize(MAX_TOTAL_BYTES) + "，请移除一些再添加。");
+        resolve();
+        return;
+      }
+      var ext = fileExt(name);
+      var kind = "binary";
+      if (mime.indexOf("image/") === 0) kind = "image";
+      else if (isTextFile(mime, ext)) kind = "text";
+      if (kind === "text" && size > MAX_TEXT_INLINE) kind = "binary";
+      var lang = Object.prototype.hasOwnProperty.call(TEXT_EXTS, ext)
+        ? TEXT_EXTS[ext]
+        : "";
+      var done = function (extra) {
+        state.attachments.push({
+          id: "att_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+          name: name,
+          mime: mime || (kind === "image" ? "image/png" : "application/octet-stream"),
+          size: size,
+          kind: kind,
+          lang: lang,
+          dataUrl: extra.dataUrl || "",
+          text: extra.text != null ? extra.text : "",
+        });
+        renderAttachments();
+        updateSendState();
+        resolve();
+      };
+      if (kind === "text") {
+        readAsText(file).then(
+          function (txt) {
+            done({ text: txt });
+          },
+          function () {
+            alert("无法读取文件：" + name);
+            resolve();
+          }
+        );
+      } else {
+        readAsDataURL(file).then(
+          function (url) {
+            done({ dataUrl: url });
+          },
+          function () {
+            alert("无法读取文件：" + name);
+            resolve();
+          }
+        );
+      }
+    });
+  }
+
+  function renderAttachments() {
+    if (!els.attachmentList) return;
+    var atts = state.attachments || [];
+    if (!atts.length) {
+      els.attachmentList.hidden = true;
+      els.attachmentList.innerHTML = "";
+      return;
+    }
+    els.attachmentList.hidden = false;
+    var html = "";
+    for (var i = 0; i < atts.length; i++) {
+      var a = atts[i];
+      html += '<div class="att-item" data-att="' + escapeHtml(a.id) + '">';
+      if (a.kind === "image" && a.dataUrl) {
+        html += '<img class="att-thumb" src="' + escapeHtml(a.dataUrl) + '" alt="">';
+      } else {
+        html += '<span class="att-type">' + (a.kind === "text" ? "📄" : "📎") + "</span>";
+      }
+      html += '<span class="att-name">' + escapeHtml(a.name) + "</span>";
+      html += '<span class="att-size">' + formatSize(a.size) + "</span>";
+      html +=
+        '<button type="button" class="att-remove" data-remove="' +
+        escapeHtml(a.id) +
+        '" title="移除">×</button>';
+      html += "</div>";
+    }
+    els.attachmentList.innerHTML = html;
+  }
+
+  function removeAttachment(id) {
+    state.attachments = (state.attachments || []).filter(function (a) {
+      return a.id !== id;
+    });
+    renderAttachments();
+    updateSendState();
+  }
+
+  function clearAttachments() {
+    state.attachments = [];
+    renderAttachments();
+    updateSendState();
+  }
+
+  function buildOutgoingParts(text, atts) {
+    atts = atts || state.attachments || [];
+    var inline = String(text || "").trim();
+    var files = [];
+    for (var i = 0; i < atts.length; i++) {
+      var a = atts[i];
+      if (a.kind === "text") {
+        inline +=
+          (inline ? "\n\n" : "") +
+          "📎 附件：" + a.name + "\n```" + (a.lang || "") + "\n" +
+          (a.text == null ? "" : a.text) + "\n```";
+      } else {
+        files.push({
+          type: "file",
+          mime: a.mime || "application/octet-stream",
+          filename: a.name,
+          url: a.dataUrl,
+        });
+      }
+    }
+    var parts = [];
+    if (inline.trim()) parts.push({ type: "text", text: inline });
+    for (var j = 0; j < files.length; j++) parts.push(files[j]);
+    return parts;
+  }
+
+  function attachSrc(u) {
+    var s = String(u == null ? "" : u);
+    var probe = s.replace(/\s+/g, "").toLowerCase();
+    if (/^https?:/.test(probe) || /^data:image\//.test(probe)) return s;
+    return "";
+  }
+
+  function fileChipHtml(p) {
+    var name = p.filename || "附件";
+    var mime = String(p.mime || "");
+    var url = attachSrc(p.url);
+    if (mime.indexOf("image/") === 0 && url) {
+      return (
+        '<a class="att-image" href="' + escapeHtml(url) + '" target="_blank" rel="noopener">' +
+        '<img src="' + escapeHtml(url) + '" alt="' + escapeHtml(name) + '"></a>' +
+        '<div class="att-image-name">' + escapeHtml(name) + "</div>"
+      );
+    }
+    return (
+      '<span class="att-file" title="' + escapeHtml(name) + '">📎 ' +
+      escapeHtml(name) + "</span>"
+    );
+  }
+
+  function userPartsHtml(msg) {
+    var html = "";
+    var textBuf = "";
+    function flush() {
+      if (textBuf) {
+        html += '<div class="md">' + renderMarkdown(textBuf) + "</div>";
+        textBuf = "";
+      }
+    }
+    var order = msg.partOrder || [];
+    for (var i = 0; i < order.length; i++) {
+      var p = msg.parts[order[i]];
+      if (!p) continue;
+      if (p.type === "text" && p.text && !p.ignored && !p.synthetic) {
+        textBuf += (textBuf ? "\n" : "") + p.text;
+      } else if (p.type === "file") {
+        flush();
+        html += fileChipHtml(p);
+      }
+    }
+    flush();
+    return html;
+  }
+
   // ---------------------------------------------------------- message data
+  function userTextFromParts(info, parts) {
+    var t = "";
+    var files = 0;
+    if (Array.isArray(parts)) {
+      for (var i = 0; i < parts.length; i++) {
+        var p = parts[i];
+        if (p && p.type === "text" && p.text && !p.synthetic) t += (t ? "\n" : "") + p.text;
+        else if (p && p.type === "file") files++;
+      }
+    }
+    if (!t && info && info.id && state.messages[info.id]) {
+      var msg = state.messages[info.id];
+      var order = (msg && msg.partOrder) || [];
+      for (var j = 0; j < order.length; j++) {
+        var pp = msg.parts[order[j]];
+        if (pp && pp.type === "text" && pp.text && !pp.synthetic) t += (t ? "\n" : "") + pp.text;
+        else if (pp && pp.type === "file") files++;
+      }
+    }
+    if (!t && files) t = "📎 " + files + " 个附件";
+    return truncateTitle(t, 60);
+  }
+
+  function captureUserTextFromMessage(msg) {
+    if (!msg || !msg.info || msg.info.role !== "user") return;
+    var t = "";
+    var files = 0;
+    var order = msg.partOrder || [];
+    for (var j = 0; j < order.length; j++) {
+      var p = msg.parts[order[j]];
+      if (p && p.type === "text" && p.text && !p.synthetic) t += (t ? "\n" : "") + p.text;
+      else if (p && p.type === "file") files++;
+    }
+    if (!t && files) t = "📎 " + files + " 个附件";
+    t = truncateTitle(t, 60);
+    if (t && msg.info.sessionID) setLastUserText(msg.info.sessionID, t);
+  }
+
   function ingestMessage(item) {
     if (!item) return;
     var info = item.info || item;
@@ -339,6 +1048,7 @@
       }
     }
     sortMessages();
+    captureUserTextFromMessage(state.messages[id]);
   }
 
   function ensureMessage(messageID, info) {
@@ -404,6 +1114,11 @@
     } else {
       Object.assign(msg.parts[part.id], part);
     }
+    if (msg.info && msg.info.role === "user" && part.type === "text" && part.text) {
+      setLastUserText(part.sessionID || msg.info.sessionID, part.text);
+      renderSessions();
+      updateHeader();
+    }
     scheduleRender();
   }
 
@@ -441,11 +1156,10 @@
     });
   }
 
-  function addOptimisticUserMessage(sid, text) {
+  function addOptimisticUserMessage(sid, parts) {
     var now = Date.now();
     var tempId = "local_" + now + "_" + Math.random().toString(36).slice(2, 8);
-    var partId = tempId + "_p1";
-    state.messages[tempId] = {
+    var msg = {
       info: {
         id: tempId,
         sessionID: sid,
@@ -453,17 +1167,34 @@
         time: { created: now },
       },
       parts: {},
-      partOrder: [partId],
+      partOrder: [],
     };
-    state.messages[tempId].parts[partId] = {
-      id: partId,
-      sessionID: sid,
-      messageID: tempId,
-      type: "text",
-      text: text,
-    };
+    var titleText = "";
+    var fileCount = 0;
+    for (var i = 0; i < parts.length; i++) {
+      var src = parts[i];
+      if (!src) continue;
+      var partId = tempId + "_p" + (i + 1);
+      var p = { id: partId, sessionID: sid, messageID: tempId, type: src.type };
+      if (src.type === "text") {
+        p.text = src.text;
+        titleText += (titleText ? "\n" : "") + src.text;
+      } else if (src.type === "file") {
+        p.mime = src.mime;
+        p.url = src.url;
+        if (src.filename) p.filename = src.filename;
+        fileCount++;
+      }
+      msg.parts[partId] = p;
+      msg.partOrder.push(partId);
+    }
+    state.messages[tempId] = msg;
     state.order.push(tempId);
     sortMessages();
+    setLastUserText(
+      sid,
+      truncateTitle(titleText, 60) || (fileCount ? "📎 " + fileCount + " 个附件" : "")
+    );
     return tempId;
   }
 
@@ -474,6 +1205,28 @@
     removeMessage(pu.tempId);
     if (pu.realInfo) upsertMessage(pu.realInfo);
     state.pendingUser = null;
+  }
+
+  // Fallback for when `message.updated` did not carry the user message info
+  // before its text part arrived: bind the optimistic message to the real one
+  // by matching the (truncated) text, so it is not rendered twice.
+  function maybeReconcilePendingPart(part) {
+    var pu = state.pendingUser;
+    if (!pu || pu.reconciled || pu.realId || !part || !part.messageID) return;
+    if (part.sessionID !== pu.sid || part.type !== "text" || !part.text) return;
+    if (part.messageID === pu.tempId) return;
+    if (truncateTitle(part.text, 60) !== truncateTitle(pu.text, 60)) return;
+    pu.realId = part.messageID;
+    pu.realInfo = {
+      id: part.messageID,
+      sessionID: pu.sid,
+      role: "user",
+      time: {
+        created:
+          (part.time && (part.time.start || part.time.created)) || Date.now(),
+      },
+    };
+    reconcilePendingUser(part.messageID);
   }
 
   // -------------------------------------------------------------- rendering
@@ -498,7 +1251,8 @@
       if (
         msg.info.role === "assistant" &&
         msg.info.time &&
-        !msg.info.time.completed
+        !msg.info.time.completed &&
+        !msg.info.error
       ) {
         return true;
       }
@@ -510,6 +1264,7 @@
     var html = "";
     var reasoningText = "";
     var toolsHtml = "";
+    var filesHtml = "";
     var textParts = [];
     var order = msg.partOrder || [];
     for (var i = 0; i < order.length; i++) {
@@ -519,8 +1274,12 @@
         if (p.text) reasoningText += (reasoningText ? "\n" : "") + p.text;
       } else if (p.type === "tool") {
         toolsHtml += toolHtml(p);
+      } else if (p.type === "compaction") {
+        html += '<div class="compaction-note">上下文已自动压缩</div>';
+      } else if (p.type === "file") {
+        filesHtml += fileChipHtml(p);
       } else if (p.type === "text") {
-        if (p.text && !p.ignored) textParts.push(p.text);
+        if (p.text && !p.ignored && !p.synthetic) textParts.push(p.text);
       }
     }
     if (reasoningText) {
@@ -533,7 +1292,37 @@
     if (textParts.length) {
       html += '<div class="md">' + renderMarkdown(textParts.join("\n\n")) + "</div>";
     }
+    if (filesHtml) html += '<div class="att-files">' + filesHtml + "</div>";
     return html;
+  }
+
+  function toolTitle(p) {
+    var s = p.state || {};
+    if (s.title) return String(s.title);
+    var inp = s.input || {};
+    if (inp.description) return String(inp.description);
+    if (inp.command) return String(inp.command).replace(/\s+/g, " ").trim();
+    if (inp.filePath) return String(inp.filePath);
+    if (inp.path) return String(inp.path);
+    if (inp.pattern) return "pattern: " + inp.pattern;
+    if (inp.query) return "query: " + inp.query;
+    return "";
+  }
+
+  function runningSeconds(p) {
+    var s = p.state || {};
+    if (s.status !== "running") return 0;
+    var start = s.time && (s.time.start || s.time.created);
+    if (!start) return 0;
+    return Math.max(0, Math.floor((Date.now() - start) / 1000));
+  }
+
+  function elapsedText(sec) {
+    if (!sec) return "";
+    if (sec < 60) return sec + "s";
+    var m = Math.floor(sec / 60);
+    var s = sec % 60;
+    return m + "m" + (s ? s + "s" : "");
   }
 
   function toolHtml(p) {
@@ -543,10 +1332,9 @@
     else if (st === "error") cls += " error";
     else cls += " running";
     var label = p.tool || "tool";
-    var title = "";
-    if (p.state) {
-      title = p.state.title || (p.state.input && p.state.input.description) || "";
-    }
+    var title = toolTitle(p);
+    var sec = runningSeconds(p);
+    var eta = st === "running" ? elapsedText(sec) : "";
     return (
       '<span class="' +
       cls +
@@ -557,7 +1345,8 @@
       '<span class="t-name">' +
       escapeHtml(label) +
       "</span>" +
-      (title ? " · " + escapeHtml(String(title).slice(0, 40)) : "") +
+      (title ? " · " + escapeHtml(String(title).slice(0, 60)) : "") +
+      (eta ? ' <span class="t-eta">' + escapeHtml(eta) + "</span>" : "") +
       "</span>"
     );
   }
@@ -567,13 +1356,9 @@
     var role = info.role === "user" ? "user" : "assistant";
     var body;
     if (role === "user") {
-      var t = "";
-      var order = msg.partOrder || [];
-      for (var i = 0; i < order.length; i++) {
-        var p = msg.parts[order[i]];
-        if (p && p.type === "text" && p.text) t += (t ? "\n" : "") + p.text;
-      }
-      body = '<div class="bubble">' + escapeHtml(t) + "</div>";
+      var inner = userPartsHtml(msg);
+      if (!inner) inner = '<div class="md"></div>';
+      body = '<div class="bubble">' + inner + "</div>";
       return (
         '<div class="row user">' +
         body +
@@ -584,8 +1369,10 @@
 
     var streaming =
       info.time && !info.time.completed && !info.error ? true : false;
+    var infoStatus = state.sessionStatus[info.sessionID];
+    var retrying = !!(infoStatus && infoStatus.type === "retry");
     var inner = partsHtml(msg);
-    if (!inner && streaming) {
+    if (!inner && streaming && !retrying) {
       inner = '<div class="typing"><i></i><i></i><i></i></div>';
     } else if (streaming && inner) {
       inner +=
@@ -596,7 +1383,12 @@
         info.error.data && info.error.data.message
           ? info.error.data.message
           : info.error.name || "生成失败";
+      // Provider errors often include a stack trace; show only the headline.
+      em = String(em).split("\n")[0].slice(0, 400);
       inner += '<div class="msg-error">⚠ ' + escapeHtml(em) + "</div>";
+    }
+    if (info.interrupted) {
+      inner += '<div class="msg-error">⚠ 服务已重启，本次生成中断</div>';
     }
     body = '<div class="bubble">' + inner + "</div>";
     return (
@@ -656,7 +1448,8 @@
 
   function updateSendState() {
     var hasText = els.input.value.trim().length > 0;
-    els.send.disabled = !hasText || state.sending;
+    var hasAtt = state.attachments && state.attachments.length > 0;
+    els.send.disabled = (!hasText && !hasAtt) || state.sending;
   }
 
   // -------------------------------------------------------------- models
@@ -881,9 +1674,12 @@
     });
   }
 
-  function sendMessage() {
-    var text = els.input.value.trim();
-    if (!text || state.sending) return;
+  function sendText(text, opts) {
+    text = String(text || "").trim();
+    opts = opts || {};
+    var atts = (opts.attachments || state.attachments || []).slice();
+    if ((!text && !atts.length) || state.sending) return Promise.resolve();
+    var parts = buildOutgoingParts(text, atts);
     var go;
     if (state.currentId) {
       go = state.messagesPromise
@@ -898,19 +1694,24 @@
       });
     }
     state.sending = true;
+    state.lastErrorAt = 0;
+    state.lastSendAt = Date.now();
     updateSendState();
     var optimisticId = null;
-    go.then(function () {
+    return go.then(function () {
       if (!state.currentId) throw new Error("没有可用的会话");
       var sid = state.currentId;
-      els.input.value = "";
-      autoGrow();
+      if (!opts.keepInput) {
+        els.input.value = "";
+        autoGrow();
+        clearAttachments();
+      }
       updateSendState();
-      optimisticId = addOptimisticUserMessage(sid, text);
+      optimisticId = addOptimisticUserMessage(sid, parts);
       state.pendingUser = {
         sid: sid,
         tempId: optimisticId,
-        text: text,
+        text: text || (atts.length ? "📎 " + atts.length + " 个附件" : ""),
         realId: null,
         realInfo: null,
         at: Date.now(),
@@ -918,7 +1719,7 @@
       };
       state.stickToBottom = true;
       renderMessages(true);
-      var body = { text: text };
+      var body = { parts: parts };
       if (state.model && state.model.providerID && state.model.modelID) {
         body.model = {
           providerID: state.model.providerID,
@@ -941,9 +1742,13 @@
           }
           scheduleRender();
         }
-        els.input.value = text;
-        autoGrow();
-        updateSendState();
+        if (!opts.keepInput) {
+          els.input.value = text;
+          autoGrow();
+          state.attachments = atts;
+          renderAttachments();
+          updateSendState();
+        }
         console.error("发送失败", err);
         alert("发送失败：" + err.message);
       })
@@ -955,13 +1760,24 @@
       });
   }
 
+  function sendMessage() {
+    return sendText(els.input.value);
+  }
+
   function abort() {
     if (!state.currentId) return;
-    api("/api/sessions/" + encodeURIComponent(state.currentId) + "/abort", {
+    var sid = state.currentId;
+    api("/api/sessions/" + encodeURIComponent(sid) + "/abort", {
       method: "POST",
-    }).catch(function (err) {
-      console.error(err);
-    });
+    })
+      .then(function () {
+        state.sessionStatus[sid] = { type: "idle" };
+        if (sid === state.currentId) applySessionStatus();
+        loadSessionStatus();
+      })
+      .catch(function (err) {
+        console.error(err);
+      });
   }
 
   function deleteSession(id) {
@@ -969,6 +1785,7 @@
     if (!confirm("删除这个会话？")) return;
     api("/api/sessions/" + encodeURIComponent(id), { method: "DELETE" })
       .then(function () {
+        try { localStorage.removeItem(lastUserKey(id)); } catch (e) {}
         state.sessions = state.sessions.filter(function (s) {
           return s.id !== id;
         });
@@ -989,18 +1806,346 @@
   }
 
   // ----------------------------------------------------------------- events
-  function setConnected(on) {
+  // The upstream (opencode) service can be restarted while a page stays open.
+  // The frontend keeps polling /api/health until it answers again, then
+  // refreshes only the data (session list + current messages) instead of
+  // reloading the whole page, so the conversation keeps showing its latest state.
+  var HEALTH_WATCH_MS = 15000;
+  var HEALTH_FAST_MS = 1500;
+  var healthTimer = null;
+  var redirectingToLogin = false;
+
+  function redirectToLogin() {
+    if (redirectingToLogin) return;
+    redirectingToLogin = true;
+    window.location.replace("/login");
+  }
+
+  function setStatus(mode) {
+    var on = mode === "on";
     els.connDot.className = "dot " + (on ? "on" : "off");
-    els.connLabel.textContent = on ? "已连接" : "连接断开，重连中…";
+    if (mode === "on") els.connLabel.textContent = "已连接";
+    else if (mode === "recovering") els.connLabel.textContent = "服务重启中，等待恢复…";
+    else els.connLabel.textContent = "连接断开，重连中…";
+  }
+
+  function scheduleHealth(delay) {
+    if (healthTimer) clearTimeout(healthTimer);
+    healthTimer = setTimeout(function () {
+      healthTimer = null;
+      runHealthCheck();
+    }, delay);
+  }
+
+  function runHealthCheck() {
+    var down = { ok: false };
+    fetch("/api/health", { cache: "no-store", credentials: "same-origin" })
+      .then(function (res) {
+        if (res.status === 401) {
+          redirectToLogin();
+          return down;
+        }
+        return res
+          .json()
+          .catch(function () {
+            return {};
+          })
+          .then(function (d) {
+            return {
+              ok: res.ok && d.healthy !== false,
+              instance: d.instance || null,
+            };
+          });
+      })
+      .catch(function () {
+        return down;
+      })
+      .then(function (r) {
+        if (r.ok) markHealthy(r.instance);
+        else markRecovering(state.recovering ? "recovering" : "off");
+        scheduleHealth(state.recovering ? HEALTH_FAST_MS : HEALTH_WATCH_MS);
+      });
+  }
+
+  function markHealthy(instance) {
+    var restarted = false;
+    if (instance) {
+      if (state.ocInstance && state.ocInstance !== instance) restarted = true;
+      state.ocInstance = instance;
+    }
+    var wasRecovering = state.recovering;
+    state.recovering = false;
+    setStatus("on");
+    if (wasRecovering || restarted) resyncAfterReconnect(restarted);
+  }
+
+  function markRecovering(mode) {
+    var wasRecovering = state.recovering;
+    state.recovering = true;
+    setStatus(mode || "off");
+    if (!wasRecovering) scheduleHealth(HEALTH_FAST_MS);
+  }
+
+  // Mark assistant messages that never finished because the service restarted,
+  // so the UI stops showing a phantom "typing" indicator forever.
+  function markInterruptedMessages() {
+    var changed = false;
+    for (var i = 0; i < state.order.length; i++) {
+      var msg = state.messages[state.order[i]];
+      if (!msg || !msg.info || msg.info.role !== "assistant") continue;
+      if (msg.info.error || msg.info.interrupted) continue;
+      if (msg.info.time && !msg.info.time.completed) {
+        msg.info.time = Object.assign({}, msg.info.time, {
+          completed: Date.now(),
+        });
+        msg.info.interrupted = true;
+        changed = true;
+      }
+    }
+    if (changed) {
+      state.busy = false;
+      els.abort.hidden = true;
+      renderMessages(false);
+    }
+  }
+
+  // Turn an opencode `session.error` into a visible hint and make sure the
+  // current turn ends (no endless typing dots, no stuck stop button).
+  function handleSessionError(sessionID, error) {
+    if (sessionID !== state.currentId) return;
+    // opencode may emit several `session.error` events for one failure; only
+    // surface the first so the chat is not flooded with duplicates.
+    var now = Date.now();
+    if (now - (state.lastErrorAt || 0) < 3000) {
+      state.busy = false;
+      els.abort.hidden = true;
+      return;
+    }
+    state.lastErrorAt = now;
+    // Attach the error to the assistant message currently being generated, if
+    // any; otherwise add a standalone error message so the user sees why the
+    // request failed (e.g. provider quota exhausted / unsupported input).
+    var target = null;
+    for (var i = state.order.length - 1; i >= 0; i--) {
+      var msg = state.messages[state.order[i]];
+      if (!msg || !msg.info || msg.info.role !== "assistant") continue;
+      target = msg;
+      break;
+    }
+    var turnStart = state.lastSendAt || 0;
+    var targetTime = target && target.info.time && target.info.time.created;
+    var sameTurn = !!target && (targetTime || 0) >= turnStart;
+    if (sameTurn && !target.info.time.completed) {
+      target.info.error = error || { name: "Error", data: { message: "生成失败" } };
+      target.info.time = Object.assign({}, target.info.time, {
+        completed: Date.now(),
+      });
+    } else if (sameTurn && target.info.error) {
+      // The failed message already carries an error; keep the existing hint.
+    } else {
+      var text =
+        (error && error.data && error.data.message) ||
+        (error && error.name) ||
+        "请求失败";
+      var id = "err_" + now + "_" + Math.random().toString(36).slice(2, 7);
+      state.messages[id] = {
+        info: {
+          id: id,
+          sessionID: sessionID,
+          role: "assistant",
+          time: { created: now, completed: now },
+          error: error || { name: "Error", data: { message: text } },
+        },
+        parts: {},
+        partOrder: [],
+      };
+      state.order.push(id);
+      sortMessages();
+    }
+    state.busy = false;
+    els.abort.hidden = true;
+    scheduleRender();
+    updateScrollJump();
+  }
+
+  // Re-fetch the latest data after the service comes back. Only data is
+  // refreshed: the page is never reloaded, and the selected session, input
+  // drafts and scroll position are preserved.
+  function resyncAfterReconnect(restarted) {
+    if (state.resyncing) return;
+    state.resyncing = true;
+    // An in-flight generation was interrupted by the restart; let the reloaded
+    // message data decide whether the session is busy again.
+    state.busy = false;
+    var preserveScroll = !isNearBottom();
+    api("/api/sessions")
+      .then(function (list) {
+        mergeSessions(list);
+        renderSessions();
+        if (state.currentId && !currentSession()) {
+          // The selected session no longer exists; fall back to the newest one.
+          state.currentId = null;
+        }
+        if (!state.currentId && state.sessions.length) {
+          return selectSession(state.sessions[0].id, true);
+        }
+        if (state.currentId) {
+          updateHeader();
+          return loadSessionMessages(
+            state.currentId,
+            state.messageLimit || PAGE_SIZE,
+            false,
+            { preserveScroll: preserveScroll }
+          );
+        }
+      })
+      .catch(function () {})
+      .then(function () {
+        if (restarted) markInterruptedMessages();
+        state.resyncing = false;
+      });
+    loadQuestions();
+    loadProviders();
+  }
+
+  // ---------------------------------------------------------- session status
+  // opencode reports busy / retry / idle per session. A "retry" status carries
+  // the reason (e.g. free usage exhausted) and when it will retry, which we
+  // surface so the chat never looks silently stuck.
+  function statusIsActive(st) {
+    return !!st && (st.type === "busy" || st.type === "retry");
+  }
+
+  function retryEtaText(next) {
+    if (!next || typeof next !== "number") return "";
+    var diff = next - Date.now();
+    if (diff <= 0) return "即将重试";
+    if (diff < 60000) return Math.ceil(diff / 1000) + " 秒后重试";
+    if (diff < 3600000) return Math.ceil(diff / 60000) + " 分钟后重试";
+    var d = new Date(next);
+    return (
+      d.getMonth() + 1 + "月" + d.getDate() + "日 " +
+      String(d.getHours()).padStart(2, "0") + ":" +
+      String(d.getMinutes()).padStart(2, "0") + " 重试"
+    );
+  }
+
+  // The tool of the latest (unfinished) assistant message, if it is running.
+  function currentRunningTool() {
+    for (var i = state.order.length - 1; i >= 0; i--) {
+      var msg = state.messages[state.order[i]];
+      if (!msg || !msg.info || msg.info.role !== "assistant") continue;
+      if (msg.info.time && msg.info.time.completed) return null;
+      var order = msg.partOrder || [];
+      for (var j = order.length - 1; j >= 0; j--) {
+        var p = msg.parts[order[j]];
+        if (p && p.type === "tool" && p.state && p.state.status === "running") {
+          return {
+            label: p.tool || "tool",
+            title: toolTitle(p),
+            sec: runningSeconds(p),
+            error: false,
+          };
+        }
+      }
+      return null;
+    }
+    return null;
+  }
+
+  function renderStatusBanner() {
+    if (!els.statusBanner) return;
+    var st = state.sessionStatus[state.currentId];
+    var running = currentRunningTool();
+    var isRetry = !!(st && st.type === "retry");
+    var busyMsg = st && st.type === "busy" && st.message ? st.message : "";
+    // Only nag about a running tool once it looks suspiciously long.
+    var showStuckTool = !isRetry && !busyMsg && running && running.sec >= 30;
+
+    if (!isRetry && !busyMsg && !showStuckTool) {
+      els.statusBanner.hidden = true;
+      els.statusBanner.innerHTML = "";
+      return;
+    }
+
+    var msg;
+    var kindClass = "";
+    var icon = "⏳";
+    if (isRetry || busyMsg) {
+      msg = st.message || "正在重试…";
+      if (isRetry) {
+        var eta = retryEtaText(st.next);
+        if (eta) msg += "（" + eta + "）";
+      }
+      if (!isRetry) kindClass = " error";
+    } else {
+      msg =
+        "正在执行工具 " +
+        running.label +
+        (running.title ? "：" + running.title.slice(0, 120) : "") +
+        "（已运行 " + elapsedText(running.sec) + "，响应慢可停止）";
+    }
+
+    var html =
+      '<span class="sb-msg">' + icon + " " + escapeHtml(msg) + "</span>" +
+      '<span class="sb-actions">';
+    var action = (st && st.action) || {};
+    if (action.link && /^https?:/i.test(action.link)) {
+      html +=
+        '<a class="sb-link" href="' + escapeHtml(action.link) +
+        '" target="_blank" rel="noopener noreferrer">' +
+        escapeHtml(action.label || "了解详情") + "</a>";
+    }
+    if (isRetry || busyMsg || running) {
+      html += '<button type="button" class="sb-btn" data-sb="abort">停止</button>';
+    }
+    html += "</span>";
+    els.statusBanner.className = "status-banner" + kindClass;
+    els.statusBanner.innerHTML = html;
+    els.statusBanner.hidden = false;
+  }
+
+  function applySessionStatus() {
+    var st = state.sessionStatus[state.currentId];
+    var active = statusIsActive(st);
+    if (active) {
+      state.busy = true;
+      els.abort.hidden = false;
+    } else if (st && st.type === "idle") {
+      state.busy = false;
+      els.abort.hidden = true;
+    }
+    renderStatusBanner();
+    var key =
+      (state.currentId || "") +
+      "|" +
+      (st ? st.type : "idle") +
+      "|" +
+      (st && st.message ? st.message : "");
+    if (key !== state.statusKey) {
+      state.statusKey = key;
+      scheduleRender();
+    }
+  }
+
+  function loadSessionStatus() {
+    return api("/api/session/status")
+      .then(function (map) {
+        state.sessionStatus = map && typeof map === "object" ? map : {};
+        applySessionStatus();
+      })
+      .catch(function () {});
   }
 
   function handleEvent(evt) {
     var type = evt.type;
     var p = evt.properties || {};
     if (type === "server.connected" || type === "server.heartbeat") {
-      setConnected(true);
+      markHealthy();
+      if (type === "server.connected") loadQuestions();
       return;
     }
+    if (handleQuestionEvent(evt)) return;
     if (
       type === "session.created" ||
       type === "session.deleted" ||
@@ -1027,18 +2172,22 @@
       scheduleRefreshSessions();
       return;
     }
+    if (type === "session.error") {
+      handleSessionError(p.sessionID, p.error);
+      return;
+    }
     if (type === "session.status") {
-      if (p.sessionID === state.currentId) {
-        var st = (p.status && p.status.type) || "idle";
-        state.busy = st === "busy" || st === "retry";
-        els.abort.hidden = !state.busy;
+      if (p.sessionID) {
+        state.sessionStatus[p.sessionID] = p.status || { type: "idle" };
+        if (p.sessionID === state.currentId) applySessionStatus();
       }
       return;
     }
     if (type === "session.idle") {
-      if ((p.sessionID || state.currentId) === state.currentId) {
-        state.busy = false;
-        els.abort.hidden = true;
+      var idleSid = p.sessionID || state.currentId;
+      if (idleSid) {
+        state.sessionStatus[idleSid] = { type: "idle" };
+        if (idleSid === state.currentId) applySessionStatus();
       }
       return;
     }
@@ -1046,26 +2195,43 @@
       var info = p.info;
       if (!info || info.sessionID !== state.currentId) return;
       var pu = state.pendingUser;
+      var isUser = info.role === "user";
+      // The server echo of our just-sent user message. `message.updated` often
+      // carries no parts, so matching by text is unreliable (and long texts are
+      // truncated); bind by id instead and drop the optimistic copy so the
+      // message is not shown twice.
       if (
         pu &&
         !pu.reconciled &&
+        isUser &&
         pu.sid === info.sessionID &&
-        info.role === "user" &&
-        info.id !== pu.tempId &&
-        (!pu.realId || pu.realId === info.id) &&
-        Date.now() - pu.at < 30000
+        info.id !== pu.tempId
       ) {
         pu.realId = info.id;
         pu.realInfo = info;
-        if (state.messages[info.id]) {
-          pu.reconciled = true;
-          removeMessage(pu.tempId);
-          upsertMessage(info);
-          state.pendingUser = null;
+        reconcilePendingUser(info.id);
+        if (Array.isArray(p.parts) && p.parts.length) {
+          ingestMessage({ info: info, parts: p.parts });
         }
+        scheduleRender();
         return;
       }
-      upsertMessage(info);
+      if (isUser && state.pendingUser && state.pendingUser.realId === info.id) {
+        state.pendingUser.realInfo = info;
+        reconcilePendingUser(info.id);
+      } else {
+        upsertMessage(info);
+        var incomingUserText = isUser ? userTextFromParts(info, p.parts) : "";
+        if (isUser && incomingUserText) {
+          setLastUserText(info.sessionID, incomingUserText);
+          renderSessions();
+          updateHeader();
+        }
+      }
+      if (info.role === "assistant" && info.time && info.time.completed) {
+        state.busy = false;
+        scheduleRefreshSessions();
+      }
       return;
     }
     if (type === "message.removed") {
@@ -1081,6 +2247,7 @@
     if (type === "message.part.updated") {
       var part = p.part;
       if (part && part.sessionID === state.currentId) {
+        maybeReconcilePendingPart(part);
         reconcilePendingUser(part.messageID);
         applyPartUpdate(part);
       }
@@ -1100,15 +2267,18 @@
 
   function connectEvents() {
     if (typeof EventSource === "undefined") {
-      setConnected(false);
+      markRecovering("off");
       return;
     }
     var es = new EventSource("/api/event");
     es.onopen = function () {
-      setConnected(true);
+      // The proxy answers immediately even when opencode is still down, so a
+      // successful open does not mean the upstream is healthy. Probe it.
+      scheduleHealth(0);
     };
     es.onerror = function () {
-      setConnected(false);
+      markRecovering("off");
+      scheduleHealth(0);
     };
     es.onmessage = function (e) {
       if (!e.data) return;
@@ -1132,6 +2302,161 @@
     els.input.style.height = Math.min(els.input.scrollHeight, 180) + "px";
   }
 
+  // ------------------------------------------------------------- questions
+  function getQuestionDraft(reqId, qIndex) {
+    if (!state.questionDrafts[reqId]) state.questionDrafts[reqId] = {};
+    if (!state.questionDrafts[reqId][qIndex]) {
+      state.questionDrafts[reqId][qIndex] = { selected: [], custom: "" };
+    }
+    return state.questionDrafts[reqId][qIndex];
+  }
+
+  function currentQuestions() {
+    var sid = state.currentId;
+    if (!sid) return [];
+    return (state.questions || []).filter(function (q) { return q.sessionID === sid; });
+  }
+
+  function questionCardHtml(req) {
+    var qlist = req.questions || [];
+    var html = '<div class="q-card" data-qid="' + escapeHtml(req.id) + '">';
+    html += '<div class="q-head"><span class="q-badge">需要确认</span><span class="q-title">请澄清以下问题</span></div>';
+    for (var i = 0; i < qlist.length; i++) {
+      var q = qlist[i] || {};
+      var draft = getQuestionDraft(req.id, i);
+      var header = q.header || ("问题 " + (i + 1));
+      var qtext = q.question || "";
+      var multiple = !!q.multiple;
+      html += '<div class="q-block" data-qindex="' + i + '">';
+      html += '<div class="q-meta"><span class="q-header">' + escapeHtml(header) + '</span>' + (multiple ? '<span class="q-multi">可多选</span>' : '') + '</div>';
+      if (qtext) html += '<div class="q-question">' + escapeHtml(qtext) + '</div>';
+      var opts = Array.isArray(q.options) ? q.options : [];
+      if (opts.length) {
+        html += '<div class="q-options">';
+        for (var j = 0; j < opts.length; j++) {
+          var opt = opts[j] || {};
+          var label = opt.label || String(opt);
+          var desc = opt.description || "";
+          var selected = draft.selected.indexOf(label) >= 0;
+          html += '<button type="button" class="q-opt' + (selected ? ' selected' : '') + '" data-qopt="' + escapeHtml(label) + '">';
+          html += '<span class="q-opt-label">' + escapeHtml(label) + '</span>';
+          if (desc) html += '<span class="q-opt-desc">' + escapeHtml(desc) + '</span>';
+          html += '</button>';
+        }
+        html += '</div>';
+      }
+      html += '<input class="q-custom" data-qcustom="1" placeholder="自定义回答（可选）" value="' + escapeHtml(draft.custom || "") + '" />';
+      html += '</div>';
+    }
+    html += '<div class="q-actions">';
+    html += '<button type="button" class="q-btn ghost" data-qaction="dismiss">稍后</button>';
+    html += '<button type="button" class="q-btn ghost" data-qaction="reject">拒绝</button>';
+    html += '<button type="button" class="q-btn primary" data-qaction="reply">提交回答</button>';
+    html += '</div>';
+    html += '<div class="q-error" id="qerr-' + escapeHtml(req.id) + '" hidden></div>';
+    html += '</div>';
+    return html;
+  }
+
+  function renderQuestionPanel() {
+    var panel = document.getElementById('question-panel');
+    if (!panel) return;
+    var list = currentQuestions();
+    if (!list.length) {
+      panel.hidden = true;
+      panel.innerHTML = '';
+      return;
+    }
+    var html = '';
+    for (var i = 0; i < list.length; i++) html += questionCardHtml(list[i]);
+    panel.hidden = false;
+    panel.innerHTML = html;
+  }
+
+  function questionAnswerPayload(req) {
+    var qlist = req.questions || [];
+    var answers = [];
+    for (var i = 0; i < qlist.length; i++) {
+      var draft = getQuestionDraft(req.id, i);
+      var arr = (draft.selected || []).slice();
+      var custom = String(draft.custom || "").trim();
+      if (custom) arr.push(custom);
+      // dedupe
+      var seen = {};
+      var out = [];
+      for (var j = 0; j < arr.length; j++) {
+        var v = String(arr[j]);
+        if (!v || seen[v]) continue;
+        seen[v] = true; out.push(v);
+      }
+      answers.push(out);
+    }
+    return answers;
+  }
+
+  function showQuestionError(reqId, msg) {
+    var el = document.getElementById('qerr-' + reqId);
+    if (!el) return;
+    el.hidden = !msg;
+    el.textContent = msg || '';
+  }
+
+  function dismissQuestion(reqId) {
+    state.questions = (state.questions || []).filter(function (q) { return q.id !== reqId; });
+    renderQuestionPanel();
+  }
+
+  function replyQuestion(reqId) {
+    var req = null;
+    for (var i = 0; i < state.questions.length; i++) if (state.questions[i].id === reqId) { req = state.questions[i]; break; }
+    if (!req) return;
+    var answers = questionAnswerPayload(req);
+    // require at least one answer total
+    var has = false;
+    for (var k = 0; k < answers.length; k++) if (answers[k].length) { has = true; break; }
+    if (!has) { showQuestionError(reqId, '请至少选择或填写一个回答。'); return; }
+    showQuestionError(reqId, '');
+    api('/api/questions/' + encodeURIComponent(reqId) + '/reply', { method: 'POST', body: { answers: answers } })
+      .then(function () { dismissQuestion(reqId); })
+      .catch(function (err) { showQuestionError(reqId, '提交失败：' + err.message); });
+  }
+
+  function rejectQuestion(reqId) {
+    showQuestionError(reqId, '');
+    api('/api/questions/' + encodeURIComponent(reqId) + '/reject', { method: 'POST' })
+      .then(function () { dismissQuestion(reqId); })
+      .catch(function (err) { showQuestionError(reqId, '拒绝失败：' + err.message); });
+  }
+
+  function loadQuestions() {
+    return api('/api/questions').then(function (list) {
+      state.questions = Array.isArray(list) ? list : [];
+      renderQuestionPanel();
+    }).catch(function () {});
+  }
+
+  function handleQuestionEvent(evt) {
+    var type = evt.type;
+    var p = evt.properties || {};
+    if (type === 'question.asked') {
+      var req = p.request || p;
+      if (!req || !req.id) return;
+      var found = false;
+      for (var i = 0; i < state.questions.length; i++) {
+        if (state.questions[i].id === req.id) { state.questions[i] = req; found = true; break; }
+      }
+      if (!found) state.questions.push(req);
+      renderQuestionPanel();
+      return true;
+    }
+    if (type === 'question.replied' || type === 'question.rejected') {
+      var rid = p.requestID || p.id || (p.request && p.request.id);
+      if (rid) dismissQuestion(rid);
+      return true;
+    }
+    return false;
+  }
+
   function bind() {
     els.send.addEventListener("click", sendMessage);
     els.newSession.addEventListener("click", function () {
@@ -1140,6 +2465,12 @@
       });
     });
     els.abort.addEventListener("click", abort);
+    if (els.statusBanner) {
+      els.statusBanner.addEventListener("click", function (e) {
+        var b = e.target.closest ? e.target.closest("[data-sb]") : null;
+        if (b && b.getAttribute("data-sb") === "abort") abort();
+      });
+    }
     els.input.addEventListener("input", function () {
       autoGrow();
       updateSendState();
@@ -1150,6 +2481,53 @@
         sendMessage();
       }
     });
+    if (els.attachBtn) {
+      els.attachBtn.addEventListener("click", function () {
+        if (els.fileInput) els.fileInput.click();
+      });
+    }
+    if (els.fileInput) {
+      els.fileInput.addEventListener("change", function () {
+        addFiles(els.fileInput.files);
+        els.fileInput.value = "";
+      });
+    }
+    if (els.attachmentList) {
+      els.attachmentList.addEventListener("click", function (e) {
+        var del = e.target.closest ? e.target.closest("[data-remove]") : null;
+        if (del) removeAttachment(del.getAttribute("data-remove"));
+      });
+    }
+    els.input.addEventListener("paste", function (e) {
+      var items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      var files = [];
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].kind === "file") {
+          var f = items[i].getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length) {
+        e.preventDefault();
+        addFiles(files);
+      }
+    });
+    var composer = els.input.closest ? els.input.closest("#composer") : null;
+    if (composer) {
+      composer.addEventListener("dragover", function (e) {
+        e.preventDefault();
+        composer.classList.add("dragging");
+      });
+      composer.addEventListener("dragleave", function (e) {
+        if (e.target === composer) composer.classList.remove("dragging");
+      });
+      composer.addEventListener("drop", function (e) {
+        e.preventDefault();
+        composer.classList.remove("dragging");
+        if (e.dataTransfer && e.dataTransfer.files) addFiles(e.dataTransfer.files);
+      });
+    }
     els.messages.addEventListener("scroll", function () {
       state.stickToBottom = isNearBottom();
       updateScrollJump();
@@ -1192,6 +2570,56 @@
       if (dir === "up") m.scrollTop = 0;
       else m.scrollTop = m.scrollHeight;
     });
+    var qpanel = document.getElementById('question-panel');
+    if (qpanel) {
+      qpanel.addEventListener('click', function (e) {
+        var opt = e.target.closest ? e.target.closest('[data-qopt]') : null;
+        if (opt) {
+          var card = e.target.closest('[data-qid]');
+          var block = e.target.closest('[data-qindex]');
+          if (!card || !block) return;
+          var rid = card.getAttribute('data-qid');
+          var qi = parseInt(block.getAttribute('data-qindex'), 10) || 0;
+          // find question def
+          var req = null;
+          for (var i=0;i<state.questions.length;i++) if (state.questions[i].id===rid) { req=state.questions[i]; break; }
+          if (!req) return;
+          var qdef = (req.questions||[])[qi] || {};
+          var multi = !!qdef.multiple;
+          var label = opt.getAttribute('data-qopt');
+          var draft = getQuestionDraft(rid, qi);
+          var idx = draft.selected.indexOf(label);
+          if (multi) {
+            if (idx >= 0) draft.selected.splice(idx,1); else draft.selected.push(label);
+          } else {
+            draft.selected = (idx >= 0) ? [] : [label];
+          }
+          renderQuestionPanel();
+          return;
+        }
+        var act = e.target.closest ? e.target.closest('[data-qaction]') : null;
+        if (act) {
+          var card2 = e.target.closest('[data-qid]');
+          if (!card2) return;
+          var rid2 = card2.getAttribute('data-qid');
+          var action = act.getAttribute('data-qaction');
+          if (action === 'dismiss') dismissQuestion(rid2);
+          else if (action === 'reject') rejectQuestion(rid2);
+          else if (action === 'reply') replyQuestion(rid2);
+        }
+      });
+      qpanel.addEventListener('input', function (e) {
+        var t = e.target;
+        if (!t || !t.getAttribute || !t.getAttribute('data-qcustom')) return;
+        var card = t.closest ? t.closest('[data-qid]') : null;
+        var block = t.closest ? t.closest('[data-qindex]') : null;
+        if (!card || !block) return;
+        var rid = card.getAttribute('data-qid');
+        var qi = parseInt(block.getAttribute('data-qindex'), 10) || 0;
+        var draft = getQuestionDraft(rid, qi);
+        draft.custom = t.value;
+      });
+    }
     document.addEventListener("click", function (e) {
       if (!els.modelMenu.hidden) closeModelMenu();
       // 移动端：会话列表展开时，点击列表外部任意区域自动收起
@@ -1214,6 +2642,13 @@
   bind();
   connectEvents();
   loadProviders();
+  loadAutoCompact();
+  loadQuestions();
   autoGrow();
   loadSessions();
+  loadSessionStatus();
+  scheduleHealth(0);
+  setInterval(function () {
+    if (!document.hidden) loadSessionStatus();
+  }, 12000);
 })();

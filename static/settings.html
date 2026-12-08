@@ -6,350 +6,21 @@
     <title>全局设置 · OpenCode Chat</title>
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23111118'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
     />
-    <style>
-      :root {
-        --ink: #1b1b23;
-        --muted: #77778b;
-        --line: #e6e6ef;
-        --accent: #5b5bd6;
-        --accent-soft: #f0f0ff;
-        --bg: #f7f7fb;
-        --green: #16a34a;
-        --danger: #dc2626;
-      }
-      * { box-sizing: border-box; touch-action: pan-x pan-y; }
-      html, body { margin: 0; padding: 0; }
-      body {
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
-          "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
-        color: var(--ink);
-        background: var(--bg);
-        font-size: 14px;
-        line-height: 1.6;
-      }
-      a { color: inherit; text-decoration: none; }
-
-      /* ---------- top bar ---------- */
-      .topbar {
-        position: sticky;
-        top: 0;
-        z-index: 20;
-        display: flex;
-        align-items: center;
-        gap: 18px;
-        height: 60px;
-        padding: 0 32px;
-        background: #fff;
-        border-bottom: 1px solid var(--line);
-      }
-      .brand {
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-weight: 700;
-        font-size: 18px;
-      }
-      .brand span { color: var(--accent); font-weight: 500; }
-      .topbar-title {
-        padding-left: 18px;
-        border-left: 1px solid var(--line);
-        font-weight: 600;
-        font-size: 15px;
-      }
-      .spacer { flex: 1; }
-      .link-btn {
-        padding: 7px 12px;
-        border-radius: 8px;
-        color: var(--muted);
-        cursor: pointer;
-        border: 0;
-        background: transparent;
-        font: inherit;
-      }
-      .link-btn:hover { background: var(--bg); color: var(--ink); }
-      .back-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 7px 12px;
-        border-radius: 8px;
-        color: var(--muted);
-        white-space: nowrap;
-        font-weight: 550;
-      }
-      .back-btn:hover { background: var(--bg); color: var(--ink); }
-
-      /* ---------- layout ---------- */
-      .wrap { max-width: 1060px; margin: 0 auto; padding: 30px 32px 80px; }
-      .page-head { margin-bottom: 26px; }
-      .page-head h1 { margin: 0 0 6px; font-size: 24px; font-weight: 650; }
-      .page-head p { margin: 0; color: var(--muted); }
-
-      .card {
-        background: #fff;
-        border: 1px solid var(--line);
-        border-radius: 14px;
-        margin-bottom: 22px;
-        overflow: hidden;
-      }
-      .card-head {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 18px 22px;
-        border-bottom: 1px solid var(--line);
-      }
-      .card-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
-      .card-head .sub { color: var(--muted); font-size: 12px; }
-      .card-body { padding: 20px 22px; }
-
-      /* ---------- toggles ---------- */
-      .toggle {
-        position: relative;
-        display: inline-block;
-        width: 40px;
-        height: 22px;
-        flex: none;
-      }
-      .toggle input { opacity: 0; width: 0; height: 0; }
-      .slider {
-        position: absolute;
-        inset: 0;
-        background: #c9c9d6;
-        border-radius: 22px;
-        cursor: pointer;
-        transition: background .2s;
-      }
-      .slider::before {
-        content: "";
-        position: absolute;
-        width: 16px;
-        height: 16px;
-        left: 3px;
-        top: 3px;
-        background: #fff;
-        border-radius: 50%;
-        transition: transform .2s;
-      }
-      .toggle input:checked + .slider { background: var(--accent); }
-      .toggle input:checked + .slider::before { transform: translateX(18px); }
-
-      /* ---------- provider cards ---------- */
-      .providers { display: flex; flex-direction: column; gap: 14px; }
-      .provider {
-        border: 1px solid var(--line);
-        border-radius: 12px;
-        overflow: hidden;
-        background: #fff;
-      }
-      .provider.off { opacity: .62; }
-      .provider-head {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 14px 16px;
-        cursor: pointer;
-      }
-      .provider-head:hover { background: #fafafe; }
-      .p-icon {
-        width: 34px;
-        height: 34px;
-        flex: none;
-        display: grid;
-        place-items: center;
-        border-radius: 9px;
-        background: var(--accent-soft);
-        color: var(--accent);
-        font-family: ui-monospace, monospace;
-        font-weight: 700;
-        font-size: 14px;
-      }
-      .p-meta { min-width: 0; flex: 1; }
-      .p-name { font-weight: 600; font-size: 14px; }
-      .p-id {
-        color: var(--muted);
-        font-size: 12px;
-        font-family: ui-monospace, monospace;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .badge {
-        font-size: 11px;
-        padding: 2px 8px;
-        border-radius: 20px;
-        background: #f0f0f5;
-        color: var(--muted);
-        white-space: nowrap;
-      }
-      .badge.on { background: #eafbf0; color: var(--green); }
-      .chevron { color: var(--muted); transition: transform .2s; }
-      .provider.open .chevron { transform: rotate(90deg); }
-      .models { display: none; border-top: 1px solid var(--line); }
-      .provider.open .models { display: block; }
-      .model-row {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 10px 16px 10px 62px;
-        border-bottom: 1px solid #f2f2f7;
-      }
-      .model-row:last-child { border-bottom: 0; }
-      .model-row.off { opacity: .5; }
-      .model-meta { flex: 1; min-width: 0; }
-      .model-name { font-size: 13px; font-weight: 550; }
-      .model-id {
-        font-size: 11px;
-        color: var(--muted);
-        font-family: ui-monospace, monospace;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .tag {
-        font-size: 10px;
-        padding: 1px 6px;
-        border: 1px solid var(--line);
-        border-radius: 4px;
-        color: var(--muted);
-        background: #fafafe;
-      }
-      .model-row .toggle { transform: scale(.88); transform-origin: right center; }
-
-      /* ---------- default model ---------- */
-      .default-grid {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 14px;
-      }
-      .field label {
-        display: block;
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--muted);
-        margin-bottom: 6px;
-      }
-      select, textarea, input[type="text"], input[type="password"] {
-        width: 100%;
-        font: inherit;
-        color: var(--ink);
-        border: 1px solid var(--line);
-        border-radius: 9px;
-        background: #fff;
-        outline: none;
-      }
-      select { height: 40px; padding: 0 10px; }
-      textarea {
-        padding: 14px;
-        min-height: 300px;
-        resize: vertical;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 12px;
-        line-height: 1.65;
-        background: #fbfbfe;
-      }
-      textarea:focus, select:focus, input:focus {
-        border-color: var(--accent);
-        box-shadow: 0 0 0 3px rgba(91,91,214,.1);
-      }
-      .default-note {
-        margin-top: 12px;
-        font-size: 12px;
-        color: var(--muted);
-      }
-
-      /* ---------- custom providers ---------- */
-      .cprov-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
-      .cprov-item {
-        display: flex; align-items: center; gap: 12px;
-        padding: 12px 14px; border: 1px solid var(--line);
-        border-radius: 10px; background: #fbfbfe;
-      }
-      .cprov-icon {
-        width: 34px; height: 34px; border-radius: 8px; flex: none;
-        background: #ecebff; color: var(--accent);
-        display: flex; align-items: center; justify-content: center;
-        font-size: 12px; font-weight: 700; text-transform: uppercase;
-      }
-      .cprov-meta { flex: 1; min-width: 0; }
-      .cprov-name { font-size: 13px; font-weight: 600; }
-      .cprov-id {
-        font-size: 11px; color: var(--muted);
-        font-family: ui-monospace, monospace;
-        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      }
-      .cprov-form { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 4px; display: none; }
-      .cprov-form.open { display: block; }
-      .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-      .form-grid .full { grid-column: 1 / -1; }
-      .model-edit-row {
-        display: grid; grid-template-columns: 1fr 1fr 1fr 32px;
-        gap: 8px; align-items: center; margin-bottom: 8px;
-      }
-      .model-edit-row input { height: 36px; padding: 0 9px; font-size: 12px; }
-      .mini-btn {
-        height: 32px; padding: 0 9px; font-size: 13px;
-        border: 1px solid var(--line); background: #fff;
-        border-radius: 7px; cursor: pointer; color: var(--muted);
-      }
-      .mini-btn:hover { color: var(--danger); border-color: #fecaca; }
-      .mask-hint { font-size: 11px; color: var(--muted); margin-top: 4px; }
-
-      /* ---------- buttons ---------- */
-      .btn {
-        height: 38px;
-        padding: 0 16px;
-        border-radius: 9px;
-        border: 1px solid var(--line);
-        background: #fff;
-        font: inherit;
-        font-weight: 550;
-        cursor: pointer;
-        transition: background .15s, border-color .15s;
-      }
-      .btn:hover { background: var(--bg); }
-      .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-      .btn.primary:hover { background: var(--accent-dark, #4a4ac4); }
-      .btn.danger { color: var(--danger); border-color: #fecaca; }
-      .btn.danger:hover { background: #fef2f2; }
-      .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-      .actions .spacer { flex: 1; }
-      .save-state { font-size: 12px; color: var(--muted); }
-
-      /* ---------- notice ---------- */
-      .notice {
-        display: none;
-        margin-bottom: 18px;
-        padding: 11px 14px;
-        border-radius: 9px;
-        font-size: 13px;
-      }
-      .notice.ok { display: block; background: #ecfdf3; color: #166534; border: 1px solid #bbf7d0; }
-      .notice.err { display: block; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
-
-      .empty {
-        padding: 30px;
-        text-align: center;
-        color: var(--muted);
-        background: #fafafe;
-        border-radius: 10px;
-      }
-      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-      .hint-line { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
-
-      @media (max-width: 760px) {
-        .topbar { padding: 0 16px; gap: 10px; }
-        .topbar .brand, .topbar .topbar-title { display: none; }
-        .wrap { padding: 22px 16px 60px; }
-        .default-grid { grid-template-columns: 1fr; }
-        .model-row { padding-left: 16px; }
-        .form-grid { grid-template-columns: 1fr; }
-        .form-grid .full { grid-column: auto; }
-        .model-edit-row { grid-template-columns: 1fr 1fr; }
-      }
-    </style>
+    <link rel="stylesheet" href="/style.css?v=20261207i" />
+    <script src="/no-swipe.js?v=20261207i"></script>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('oc-theme');
+          if (!t) t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', t);
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body>
+  <body class="settings">
     <header class="topbar">
       <a class="back-btn" href="/" title="返回聊天">← 返回聊天</a>
       <a class="brand" href="/">opencode<span>chat</span></a>
@@ -365,6 +36,21 @@
       </div>
 
       <div class="notice" id="notice"></div>
+
+      <!-- 0. appearance -->
+      <section class="card">
+        <div class="card-body appearance">
+          <div class="appearance-text">
+            <div class="appearance-title">主题外观</div>
+            <div class="appearance-sub">切换后立即生效，会记住你的选择。</div>
+          </div>
+          <div class="seg" id="theme-seg" role="radiogroup" aria-label="主题外观">
+            <span class="seg-thumb" aria-hidden="true"></span>
+            <button type="button" class="seg-opt" role="radio" data-value="light" aria-checked="true">浅色</button>
+            <button type="button" class="seg-opt" role="radio" data-value="dark" aria-checked="false">深色</button>
+          </div>
+        </div>
+      </section>
 
       <!-- 1. availability -->
       <section class="card">
@@ -471,7 +157,64 @@
         </div>
       </section>
 
-      <!-- 4. opencode config -->
+      <!-- 4. image recognition tool (MCP) -->
+      <section class="card">
+        <div class="card-head">
+          <h2>识图工具（MCP）</h2>
+          <span class="sub">让任意模型通过 MCP 工具 <span class="mono">image_recognize</span> 理解截图/图片</span>
+          <div class="spacer"></div>
+          <span class="save-state" id="mcp-status">—</span>
+        </div>
+        <div class="card-body">
+          <div class="form-grid">
+            <div class="field">
+              <label for="ir-enabled">启用</label>
+              <label class="mask-hint" style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                <input type="checkbox" id="ir-enabled" /> 启用识图工具
+              </label>
+            </div>
+            <div class="field">
+              <label for="ir-model">视觉模型</label>
+              <input type="text" id="ir-model" placeholder="deepseek-flash" />
+            </div>
+            <div class="field full">
+              <label for="ir-baseurl">Base URL</label>
+              <input type="text" id="ir-baseurl" placeholder="https://api.deepseek.com/v1（OpenAI 兼容接口）" />
+            </div>
+            <div class="field full">
+              <label for="ir-apikey">API Key（可选）</label>
+              <input type="password" id="ir-apikey" autocomplete="off" placeholder="留空则使用 my-deepseek provider 的 Key" />
+              <div class="mask-hint" id="ir-keyhint">Key 不会明文回显；留空表示保留已有 Key / 使用 provider Key。</div>
+            </div>
+            <div class="field">
+              <label for="ir-maxtokens">最大输出 tokens</label>
+              <input type="number" id="ir-maxtokens" min="64" max="8192" step="64" />
+            </div>
+            <div class="field">
+              <label for="ir-timeout">超时（秒）</label>
+              <input type="number" id="ir-timeout" min="10" max="600" step="10" />
+            </div>
+            <div class="field full">
+              <label for="ir-prompt">默认识别指令</label>
+              <textarea id="ir-prompt" rows="3" placeholder="请详细描述这张图片的内容…"></textarea>
+            </div>
+          </div>
+          <div class="actions" style="margin-top:14px">
+            <button class="btn primary" id="save-ir">保存识图设置</button>
+            <button class="btn" id="test-ir">测试识图</button>
+            <div class="spacer"></div>
+            <button class="btn" id="register-mcp">注册 MCP 到 opencode</button>
+            <button class="btn danger" id="restart-mcp">注册并重启 opencode</button>
+          </div>
+          <p class="hint-line" id="ir-result" style="min-height:18px"></p>
+          <p class="hint-line">
+            用户发送图片时，服务端会把图片保存到 <span class="mono">uploads/</span>，并以隐藏文本告诉模型图片路径；模型可调用
+            <span class="mono">image_recognize</span> 获取描述或 OCR。仅对支持 tool call 的模型有效。MCP 配置写入 opencode.jsonc 后需重启 opencode 生效，识图参数本身无需重启。
+          </p>
+        </div>
+      </section>
+
+      <!-- 5. opencode config -->
       <section class="card">
         <div class="card-head">
           <h2>Provider 配置（JSON）</h2>
@@ -489,6 +232,58 @@
           </div>
         </div>
       </section>
+
+      <!-- 6. knowledge base -->
+      <section class="card">
+        <div class="card-head">
+          <h2>知识库</h2>
+          <span class="sub">集中存放订阅链接、账号、常用片段等条目；带 🔒 的为私密条目</span>
+          <div class="spacer"></div>
+          <button class="btn primary" id="kb-add">+ 新建条目</button>
+        </div>
+        <div class="card-body">
+          <div class="kb-list" id="kb-list">
+            <div class="empty">加载中…</div>
+          </div>
+          <div class="kb-form" id="kb-form" hidden>
+            <div class="form-grid">
+              <div class="field">
+                <label for="kb-title">标题 <span style="color:#e5484d">*</span></label>
+                <input type="text" id="kb-title" placeholder="如 代理订阅链接" />
+              </div>
+              <div class="field">
+                <label for="kb-type">类型</label>
+                <input type="text" id="kb-type" list="kb-type-list" placeholder="note" />
+                <datalist id="kb-type-list">
+                  <option value="proxy-subscription">
+                  <option value="account">
+                  <option value="link">
+                  <option value="snippet">
+                  <option value="note">
+                </datalist>
+              </div>
+              <div class="field full">
+                <label for="kb-tags">标签（逗号分隔）</label>
+                <input type="text" id="kb-tags" placeholder="proxy,subscription" />
+              </div>
+              <div class="field full">
+                <label for="kb-body">内容</label>
+                <textarea id="kb-body" rows="4" placeholder="链接、账号、说明等…"></textarea>
+              </div>
+              <div class="field full">
+                <label style="display:flex;align-items:center;gap:8px">
+                  <input type="checkbox" id="kb-private" style="width:auto" />
+                  私密条目（含密钥/订阅/密码，注意不要外泄）
+                </label>
+              </div>
+            </div>
+            <div class="actions" style="margin-top:12px">
+              <button class="btn primary" id="kb-save">保存条目</button>
+              <button class="btn" id="kb-cancel">取消</button>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
 
     <script>
@@ -499,7 +294,9 @@
           providers: [],
           config: {},
           configText: "",
-          editingPid: null
+          editingPid: null,
+          editingKbId: null,
+          kbEntries: []
         };
 
         function notify(msg, isErr) {
@@ -508,6 +305,30 @@
           el.className = "notice " + (isErr ? "err" : "ok");
           window.scrollTo({ top: 0, behavior: "smooth" });
           setTimeout(function () { el.className = "notice"; }, 5000);
+        }
+
+        // Poll /api/health until opencode answers again (or give up after ~60s).
+        function waitForHealth() {
+          return new Promise(function (resolve) {
+            var tries = 0;
+            var max = 40;
+            function tick() {
+              tries++;
+              fetch("/api/health", { cache: "no-store", credentials: "same-origin" })
+                .then(function (res) {
+                  return res.json().catch(function () { return {}; }).then(function (d) {
+                    if (res.ok && d.healthy !== false) return true;
+                    return false;
+                  });
+                })
+                .catch(function () { return false; })
+                .then(function (ok) {
+                  if (ok || tries >= max) resolve(ok);
+                  else setTimeout(tick, 1500);
+                });
+            }
+            setTimeout(tick, 1500);
+          });
         }
 
         function api(path, method, body) {
@@ -864,8 +685,49 @@
             .catch(function (e) { notify("删除失败：" + e.message, true); });
         }
 
-        /* ---------- load / save ---------- */
-        function load() {
+                /* ---------- load / save ---------- */
+        function fillImageRecognitionUI(d) {
+          var ir = (d.settings && d.settings.image_recognition) || {};
+          $("ir-enabled").checked = ir.enabled !== false;
+          $("ir-model").value = ir.model || "deepseek-flash";
+          $("ir-baseurl").value = ir.base_url || "";
+          $("ir-maxtokens").value = ir.max_tokens || 1024;
+          $("ir-timeout").value = ir.timeout || 120;
+          $("ir-prompt").value = ir.prompt || "";
+          $("ir-apikey").value = "";
+          var hint = $("ir-keyhint");
+          if (ir.api_key_source === "settings") {
+            hint.textContent = "已保存 Key（留空保留）";
+          } else if (ir.api_key_source === "provider") {
+            hint.textContent = "未单独配置，将使用 my-deepseek provider 的 Key";
+          } else {
+            hint.textContent = "未配置 Key，请填写，或先在自定义 Provider 中配置 my-deepseek";
+          }
+          $("ir-result").textContent = "";
+        }
+
+        function readImageRecognitionUI() {
+          return {
+            enabled: $("ir-enabled").checked,
+            base_url: $("ir-baseurl").value.trim(),
+            api_key: $("ir-apikey").value,
+            model: $("ir-model").value.trim() || "deepseek-flash",
+            max_tokens: parseInt($("ir-maxtokens").value, 10) || 1024,
+            timeout: parseInt($("ir-timeout").value, 10) || 120,
+            prompt: $("ir-prompt").value
+          };
+        }
+
+        function saveImageRecognition() {
+          state.settings.image_recognition = readImageRecognitionUI();
+          return api("/api/settings", "POST", state.settings).then(function (d) {
+            if (d && d.settings) state.settings = d.settings;
+            return d;
+          });
+        }
+
+        function load()
+ {
           api("/api/settings")
             .then(function (d) {
               state.settings = d.settings || state.settings;
@@ -878,6 +740,8 @@
               $("config-editor").value = state.configText;
               renderCustomProviders();
               $("config-path").textContent = d.config_path || "";
+              fillImageRecognitionUI(d);
+              $("mcp-status").textContent = d.mcp_registered ? "MCP 已注册" : "MCP 未注册";
               $("restart-oc").textContent = d.opencode_pid
                 ? "重启 opencode 服务 (PID " + d.opencode_pid + ")"
                 : "重启 opencode 服务";
@@ -967,13 +831,89 @@
           btn.textContent = "重启中…";
           api("/api/settings/restart", "POST", {})
             .then(function (d) {
-              notify(d.message || "重启完成");
-              setTimeout(load, 1200);
+              notify(d.message || "正在重启 opencode…");
+              return waitForHealth();
+            })
+            .then(function (ok) {
+              if (!ok) { notify("重启后服务未恢复，请稍后刷新页面", true); return; }
+              notify("opencode 已重启");
+              return load();
             })
             .catch(function (e) { notify("重启失败：" + e.message, true); })
             .then(function () {
               btn.disabled = false;
               btn.textContent = "重启 opencode 服务";
+            });
+        });
+
+        $("save-ir").addEventListener("click", function () {
+          saveImageRecognition()
+            .then(function () {
+              notify("识图设置已保存");
+              return api("/api/settings");
+            })
+            .then(function (d) {
+              state.settings = d.settings || state.settings;
+              fillImageRecognitionUI(d);
+              $("mcp-status").textContent = d.mcp_registered ? "MCP 已注册" : "MCP 未注册";
+            })
+            .catch(function (e) { notify("保存失败：" + e.message, true); });
+        });
+
+        $("test-ir").addEventListener("click", function () {
+          var btn = this;
+          btn.disabled = true;
+          $("ir-result").textContent = "测试中…（会调用视觉模型）";
+          saveImageRecognition()
+            .then(function () {
+              return api("/api/tools/image-recognize/test", "POST", {});
+            })
+            .then(function (d) {
+              var text = String(d.text || "").replace(/\s+/g, " ").slice(0, 300);
+              $("ir-result").textContent =
+                "✓ " + (d.model || "") + " 返回：" + text +
+                (d.elapsed_ms ? "（" + d.elapsed_ms + "ms）" : "");
+              notify("识图测试成功");
+            })
+            .catch(function (e) {
+              $("ir-result").textContent = "✗ 测试失败：" + e.message;
+              notify("识图测试失败：" + e.message, true);
+            })
+            .then(function () { btn.disabled = false; });
+        });
+
+        $("register-mcp").addEventListener("click", function () {
+          var btn = this;
+          btn.disabled = true;
+          api("/api/tools/register", "POST", { restart: false })
+            .then(function (d) {
+              notify(d.message || "MCP 已注册");
+              $("mcp-status").textContent = "MCP 已注册";
+            })
+            .catch(function (e) { notify("注册失败：" + e.message, true); })
+            .then(function () { btn.disabled = false; });
+        });
+
+        $("restart-mcp").addEventListener("click", function () {
+          if (!window.confirm("注册 MCP 并重启 opencode 服务？正在进行的请求可能被中断。")) return;
+          var btn = this;
+          btn.disabled = true;
+          btn.textContent = "重启中…";
+          api("/api/tools/register", "POST", { restart: true })
+            .then(function (d) {
+              notify(d.message || "正在注册并重启…");
+              $("mcp-status").textContent = "MCP 已注册";
+              return waitForHealth();
+            })
+            .then(function (ok) {
+              if (!ok) { notify("重启后服务未恢复，请稍后刷新页面", true); return; }
+              notify("已注册并重启");
+              return load();
+            })
+            .catch(function (e) { notify("重启失败：" + e.message, true); })
+            .then(function () {
+              btn.disabled = false;
+              btn.textContent = "注册并重启 opencode";
             });
         });
 
@@ -983,7 +923,156 @@
             .catch(function () { location.replace("/login"); });
         });
 
+        /* ---------- knowledge base ---------- */
+        function renderKnowledge(entries) {
+          state.kbEntries = entries || [];
+          var box = $("kb-list");
+          if (!entries || !entries.length) {
+            box.innerHTML = '<div class="empty">还没有条目，点右上角「+ 新建条目」添加。</div>';
+            return;
+          }
+          var html = "";
+          entries.forEach(function (e) {
+            var lock = e.private ? '<span class="badge" title="私密">🔒 私密</span>' : "";
+            var tags = e.tags
+              ? e.tags.split(",").map(function (t) {
+                  t = t.trim();
+                  return t ? '<span class="tag">' + esc(t) + "</span>" : "";
+                }).join(" ")
+              : "";
+            html +=
+              '<div class="kb-item" data-id="' + esc(e.id) + '">' +
+                '<div class="kb-item-head">' +
+                  '<div class="kb-item-title">' + esc(e.title) + '</div>' +
+                  '<span class="badge">' + esc(e.type || "note") + '</span>' + lock + tags +
+                  '<div class="spacer"></div>' +
+                  '<button class="btn kb-edit" data-id="' + esc(e.id) + '">编辑</button>' +
+                  '<button class="btn danger kb-del" data-id="' + esc(e.id) + '">删除</button>' +
+                '</div>' +
+                (e.body
+                  ? '<pre class="kb-body">' + esc(e.body) + '</pre>'
+                  : "") +
+                '<div class="kb-meta">' + esc(e.id) + (e.created ? " · " + esc(e.created) : "") + '</div>' +
+              '</div>';
+          });
+          box.innerHTML = html;
+        }
+
+        function loadKnowledge() {
+          return api("/api/knowledge")
+            .then(function (d) { renderKnowledge(d.entries || []); })
+            .catch(function (e) {
+              $("kb-list").innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+            });
+        }
+
+        function resetKbForm() {
+          state.editingKbId = null;
+          $("kb-title").value = "";
+          $("kb-type").value = "";
+          $("kb-tags").value = "";
+          $("kb-body").value = "";
+          $("kb-private").checked = false;
+          $("kb-form").hidden = true;
+          $("kb-save").textContent = "保存条目";
+        }
+
+        function editKnowledge(id) {
+          var entry = null;
+          for (var i = 0; i < state.kbEntries.length; i++) {
+            if (state.kbEntries[i].id === id) { entry = state.kbEntries[i]; break; }
+          }
+          if (!entry) return;
+          state.editingKbId = entry.id;
+          $("kb-form").hidden = false;
+          $("kb-title").value = entry.title || "";
+          $("kb-type").value = entry.type || "";
+          $("kb-tags").value = entry.tags || "";
+          $("kb-body").value = entry.body || "";
+          $("kb-private").checked = !!entry.private;
+          $("kb-save").textContent = "保存修改";
+          $("kb-title").focus();
+        }
+
+        $("kb-add").addEventListener("click", function () {
+          resetKbForm();
+          $("kb-form").hidden = false;
+          $("kb-title").focus();
+        });
+
+        $("kb-cancel").addEventListener("click", resetKbForm);
+
+        $("kb-save").addEventListener("click", function () {
+          var title = $("kb-title").value.trim();
+          if (!title) { notify("请填写标题", true); return; }
+          var btn = $("kb-save");
+          btn.disabled = true;
+          var payload = {
+            title: title,
+            type: $("kb-type").value.trim() || "note",
+            tags: $("kb-tags").value.trim(),
+            body: $("kb-body").value,
+            private: $("kb-private").checked
+          };
+          var editing = state.editingKbId;
+          var request = editing
+            ? api("/api/knowledge/" + encodeURIComponent(editing), "POST", payload)
+            : api("/api/knowledge", "POST", payload);
+          request
+            .then(function () {
+              notify(editing ? "条目已更新" : "条目已保存");
+              resetKbForm();
+              return loadKnowledge();
+            })
+            .catch(function (e) { notify("保存失败：" + e.message, true); })
+            .then(function () { btn.disabled = false; });
+        });
+
+        $("kb-list").addEventListener("click", function (ev) {
+          var t = ev.target;
+          if (!t || !t.classList) return;
+          var id = t.getAttribute("data-id");
+          if (t.classList.contains("kb-edit")) {
+            if (id) editKnowledge(id);
+            return;
+          }
+          if (!t.classList.contains("kb-del")) return;
+          if (!id) return;
+          if (!window.confirm("确定删除该条目？")) return;
+          api("/api/knowledge/" + encodeURIComponent(id), "DELETE")
+            .then(function () { notify("已删除"); return loadKnowledge(); })
+            .catch(function (e) { notify("删除失败：" + e.message, true); });
+        });
+
         load();
+        loadKnowledge();
+      })();
+    </script>
+    <script>
+      (function () {
+        var seg = document.getElementById('theme-seg');
+        if (!seg) return;
+        var opts = seg.querySelectorAll('.seg-opt');
+        var meta = document.querySelector('meta[name="theme-color"]');
+
+        function apply(theme, persist) {
+          document.documentElement.setAttribute('data-theme', theme);
+          seg.setAttribute('data-active', theme);
+          Array.prototype.forEach.call(opts, function (b) {
+            b.setAttribute('aria-checked', b.getAttribute('data-value') === theme ? 'true' : 'false');
+          });
+          if (meta) meta.setAttribute('content', theme === 'dark' ? '#0d0f14' : '#ffffff');
+          if (persist) {
+            try { localStorage.setItem('oc-theme', theme); } catch (e) {}
+          }
+        }
+
+        apply(document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light', false);
+        Array.prototype.forEach.call(opts, function (btn) {
+          btn.addEventListener('click', function () {
+            apply(btn.getAttribute('data-value'), true);
+          });
+        });
       })();
     </script>
   </body>

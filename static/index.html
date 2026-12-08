@@ -8,28 +8,32 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="OpenCode Chat" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="theme-color" content="#111118" />
+    <meta name="theme-color" content="#ffffff" />
     <title>OpenCode Chat</title>
-    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/style.css?v=20261207i" />
+    <script src="/no-swipe.js?v=20261207i"></script>
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23111118'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='67' font-size='50' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
     />
-    <style>
-      * { touch-action: pan-x pan-y; } /* 移动端禁止双指缩放，保留正常滚动 */
-      .logout-btn { margin-left: auto; opacity: .65; font-size: 13px; }
-      .logout-btn:hover { opacity: 1; }
-      .settings-btn { text-decoration: none; opacity: .75; }
-      .settings-btn:hover { opacity: 1; }
-    </style>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('oc-theme');
+          if (!t) t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', t);
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body>
+  <body class="chat">
     <div id="app">
       <aside id="sidebar">
         <div class="sidebar-head">
           <div class="brand">opencode<span>chat</span></div>
-          <button id="new-session" class="icon-btn" title="新建会话">+</button>
+          <button id="new-session" class="icon-btn" title="新建会话">＋</button>
         </div>
+        <div class="sidebar-label">会话</div>
         <div id="session-list" class="session-list"></div>
         <div class="sidebar-foot">
           <span id="conn-dot" class="dot"></span>
@@ -49,9 +53,11 @@
             <span id="model-label">模型</span>
             <span class="caret">▾</span>
           </button>
-          <a href="/settings" class="icon-btn settings-btn" title="全局设置">⚙</a>
+          <a href="/settings" class="icon-btn settings-btn" title="全局设置" aria-label="全局设置">⚙</a>
           <button id="abort" class="icon-btn stop" title="停止生成" hidden>■</button>
         </header>
+
+        <div id="status-banner" class="status-banner" hidden></div>
 
         <div id="model-menu" class="model-menu" hidden>
           <div class="model-menu-head">选择模型</div>
@@ -62,16 +68,21 @@
         <div id="messages" class="messages">
           <div class="empty" id="empty">
             <div class="empty-logo">&gt;_</div>
-            <p>左侧选择一个会话，或点击 <b>+</b> 新建一个开始对话。</p>
+            <p>从左侧选择一个会话，或点击 <b>＋</b> 新建会话开始对话。</p>
           </div>
         </div>
 
+        <div id="question-panel" class="question-panel" hidden></div>
+
         <footer id="composer">
+          <div id="attachment-list" class="attachment-list" hidden></div>
           <div class="composer-inner">
+            <button id="attach-btn" class="icon-btn attach-btn" type="button" title="添加图片或文件（也可直接粘贴截图、拖入文件）">📎</button>
+            <input id="file-input" type="file" multiple hidden />
             <textarea
               id="input"
               rows="1"
-              placeholder="给 opencode 发消息…（Enter 发送，Shift+Enter 换行）"
+              placeholder="给 opencode 发消息…（Enter 发送，Shift+Enter 换行；可粘贴图片）"
             ></textarea>
             <button id="send" class="send-btn" disabled>发送</button>
           </div>
@@ -82,16 +93,17 @@
         </button>
       </main>
     </div>
-    <script src="/app.js"></script>
+    <script src="/app.js?v=20261207i"></script>
     <script>
       (function () {
         var btn = document.getElementById('logout-btn');
-        if (!btn) return;
-        btn.addEventListener('click', function () {
-          fetch('/api/logout', { method: 'POST' })
-            .then(function () { location.replace('/login'); })
-            .catch(function () { location.replace('/login'); });
-        });
+        if (btn) {
+          btn.addEventListener('click', function () {
+            fetch('/api/logout', { method: 'POST' })
+              .then(function () { location.replace('/login'); })
+              .catch(function () { location.replace('/login'); });
+          });
+        }
       })();
     </script>
   </body>

@@ -3,4 +3,11 @@
 __pycache__/
 *.pyc
 .web-nohup.log
+.web.pid
+.web-login-tokens.json*
 settings.json
+knowledge.json
+knowledge.json.tmp
+.web-supervisor.pid
+static.bak.*/
+uploads/
