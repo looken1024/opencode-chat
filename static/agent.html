@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>Agent 管理 · OpenCode Chat</title>
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/style.css?v=20261212d" />
+    <script src="/no-swipe.js?v=20261212b"></script>
+    <script src="/theme-sync.js?v=20261212a"></script>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('oc-theme');
+          if (!t) t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', t);
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="settings agent-page">
+    <header class="topbar">
+      <a class="back-btn" href="/" title="返回聊天" onclick="location.replace('/');return false;">← 返回聊天</a>
+      <a class="brand" href="/" onclick="location.replace('/');return false;">opencode<span>chat</span></a>
+      <div class="topbar-title">Agent 管理</div>
+      <div class="spacer"></div>
+      <button class="link-btn" id="logout">退出登录</button>
+    </header>
+
+    <nav class="agent-tabs" id="agent-tabs">
+      <button class="agent-tab active" data-tab="tasks">⏰ 定时任务</button>
+      <button class="agent-tab" data-tab="knowledge" data-src="/knowledge">📚 知识库</button>
+      <button class="agent-tab" data-tab="skills">🧩 Skills</button>
+      <button class="agent-tab" data-tab="directory" data-src="/directory">📁 目录</button>
+      <button class="agent-tab" data-tab="settings" data-src="/settings">⚙ 设置</button>
+    </nav>
+
+    <main class="agent-main">
+      <section class="agent-panel" id="panel-tasks">
+        <div class="task-list-head">
+          <h2>定时任务</h2>
+          <div class="task-head-actions">
+            <button class="btn primary" type="button" id="task-new">＋ 新建任务</button>
+            <button class="btn" type="button" id="task-refresh">刷新</button>
+          </div>
+        </div>
+        <div id="task-list" class="task-list">
+          <div class="task-empty"><span class="spin"></span> 正在加载任务…</div>
+        </div>
+      </section>
+
+      <section class="agent-panel" id="panel-knowledge" hidden>
+        <iframe class="agent-frame" data-frame="knowledge" title="知识库"></iframe>
+      </section>
+      <section class="agent-panel" id="panel-skills" hidden>
+        <div class="task-list-head">
+          <h2>Skills</h2>
+          <div class="task-head-actions">
+            <button class="btn" type="button" id="skill-refresh">刷新</button>
+            <button class="btn" type="button" id="skill-restart">重启 OpenCode 生效</button>
+          </div>
+        </div>
+        <div class="skill-hint">开关会写入 opencode.jsonc 的 skill 权限配置；停用的 skill 对模型不可见且无法加载。写入后需点“重启 OpenCode 生效”才会真正生效。</div>
+        <div class="task-error" id="skill-error" hidden></div>
+        <div id="skill-list" class="skill-list"><div class="task-empty">加载中…</div></div>
+      </section>
+      <section class="agent-panel" id="panel-directory" hidden>
+        <iframe class="agent-frame" data-frame="directory" title="目录"></iframe>
+      </section>
+      <section class="agent-panel" id="panel-settings" hidden>
+        <iframe class="agent-frame" data-frame="settings" title="设置"></iframe>
+      </section>
+    </main>
+
+    <div id="task-modal" class="task-modal" hidden>
+      <div class="task-modal-backdrop" id="task-modal-backdrop"></div>
+      <div class="task-modal-card" role="dialog" aria-modal="true" aria-labelledby="task-form-title">
+        <div class="task-modal-head">
+          <h2 id="task-form-title">新建定时任务</h2>
+          <button class="task-modal-close" id="task-modal-close" type="button" title="关闭">×</button>
+        </div>
+        <form class="task-form" id="task-form">
+          <label>名称
+            <input id="task-name" maxlength="80" placeholder="例如：每天早上汇总" />
+          </label>
+          <label>执行指令
+            <textarea id="task-prompt" rows="4" placeholder="到时间后自动发送给 agent 的指令"></textarea>
+          </label>
+          <label>频率
+            <select id="task-kind">
+              <option value="interval">每隔 N 分钟</option>
+              <option value="daily">每天 HH:MM</option>
+              <option value="weekly">每周 HH:MM</option>
+            </select>
+          </label>
+          <div class="task-schedule-row" id="task-interval-row">
+            <label>间隔（分钟）
+              <input id="task-minutes" type="number" min="1" max="10080" value="60" />
+            </label>
+          </div>
+          <div class="task-schedule-row" id="task-time-row" hidden>
+            <label>时间
+              <input id="task-time" type="time" value="09:00" />
+            </label>
+            <label id="task-weekday-wrap" hidden>星期
+              <select id="task-weekday">
+                <option value="0">周一</option>
+                <option value="1" selected>周二</option>
+                <option value="2">周三</option>
+                <option value="3">周四</option>
+                <option value="4">周五</option>
+                <option value="5">周六</option>
+                <option value="6">周日</option>
+              </select>
+            </label>
+          </div>
+          <label>目标会话
+            <select id="task-session"><option value="">（自动新建会话）</option></select>
+          </label>
+          <label class="check-row">
+            <input id="task-enabled" type="checkbox" checked /> 启用
+          </label>
+          <label class="check-row">
+            <input id="task-auto-approve" type="checkbox" checked /> 自动允许所有操作（无需人工确认权限）
+          </label>
+          <div class="task-form-actions">
+            <button class="btn primary" type="submit" id="task-submit">创建任务</button>
+            <button class="btn" type="button" id="task-cancel">取消</button>
+          </div>
+          <div class="task-error" id="task-error" hidden></div>
+        </form>
+      </div>
+    </div>
+
+    <div id="history-modal" class="task-modal" hidden>
+      <div class="task-modal-backdrop" id="history-modal-backdrop"></div>
+      <div class="task-modal-card history-modal-card" role="dialog" aria-modal="true" aria-labelledby="history-modal-title">
+        <div class="task-modal-head">
+          <h2 id="history-modal-title">执行记录</h2>
+          <button class="task-modal-close" id="history-modal-close" type="button" title="关闭">×</button>
+        </div>
+        <div id="history-modal-body" class="history-modal-body"></div>
+      </div>
+    </div>
+
+    <script src="/agent.js?v=20261212i"></script>
+  </body>
+</html>

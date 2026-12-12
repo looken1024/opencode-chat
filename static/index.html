@@ -10,8 +10,9 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="theme-color" content="#ffffff" />
     <title>OpenCode Chat</title>
-    <link rel="stylesheet" href="/style.css?v=20261207i" />
-    <script src="/no-swipe.js?v=20261207i"></script>
+    <link rel="stylesheet" href="/style.css?v=20261212b" />
+    <script src="/no-swipe.js?v=20261212a"></script>
+    <script src="/theme-sync.js?v=20261212a"></script>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='67' font-size='50' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
@@ -35,11 +36,6 @@
         </div>
         <div class="sidebar-label">会话</div>
         <div id="session-list" class="session-list"></div>
-        <div class="sidebar-foot">
-          <span id="conn-dot" class="dot"></span>
-          <span id="conn-label">连接中…</span>
-          <button id="logout-btn" class="icon-btn logout-btn" title="退出登录">⏻</button>
-        </div>
       </aside>
 
       <main id="chat">
@@ -53,8 +49,6 @@
             <span id="model-label">模型</span>
             <span class="caret">▾</span>
           </button>
-          <a href="/settings" class="icon-btn settings-btn" title="全局设置" aria-label="全局设置">⚙</a>
-          <button id="abort" class="icon-btn stop" title="停止生成" hidden>■</button>
         </header>
 
         <div id="status-banner" class="status-banner" hidden></div>
@@ -73,6 +67,7 @@
         </div>
 
         <div id="question-panel" class="question-panel" hidden></div>
+        <div id="permission-panel" class="perm-panel" hidden></div>
 
         <footer id="composer">
           <div id="attachment-list" class="attachment-list" hidden></div>
@@ -82,9 +77,10 @@
             <textarea
               id="input"
               rows="1"
-              placeholder="给 opencode 发消息…（Enter 发送，Shift+Enter 换行；可粘贴图片）"
+              placeholder="给 opencode 发消息…"
             ></textarea>
-            <button id="send" class="send-btn" disabled>发送</button>
+            <button id="send" class="send-btn" type="button" title="发送 (Enter)">发送</button>
+            <button id="abort" class="icon-btn stop" type="button" title="停止生成" hidden>■</button>
           </div>
         </footer>
 
@@ -93,18 +89,22 @@
         </button>
       </main>
     </div>
-    <script src="/app.js?v=20261207i"></script>
-    <script>
-      (function () {
-        var btn = document.getElementById('logout-btn');
-        if (btn) {
-          btn.addEventListener('click', function () {
-            fetch('/api/logout', { method: 'POST' })
-              .then(function () { location.replace('/login'); })
-              .catch(function () { location.replace('/login'); });
-          });
-        }
-      })();
-    </script>
+    <div id="agent-detail" class="agent-detail" hidden>
+      <div class="agent-detail-card" role="dialog" aria-modal="true" aria-labelledby="agent-detail-title">
+        <div class="agent-detail-head">
+          <span id="agent-detail-title" class="agent-detail-title">执行详情</span>
+          <span id="agent-detail-status" class="agent-detail-status"></span>
+          <button id="agent-detail-close" class="agent-detail-close" type="button" title="关闭">×</button>
+        </div>
+        <div id="agent-detail-body" class="agent-detail-body"></div>
+      </div>
+    </div>
+    <div id="nav-loading" class="nav-loading" hidden>
+      <div class="nav-loading-card">
+        <span class="spin nav-loading-spin"></span>
+        <span>正在打开 Agent 管理…</span>
+      </div>
+    </div>
+    <script src="/app.js?v=20261212b"></script>
   </body>
 </html>

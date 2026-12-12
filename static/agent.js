@@ -1,0 +1,458 @@
+(function () {
+  "use strict";
+
+  var $ = function (sel) { return document.querySelector(sel); };
+  var $$ = function (sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); };
+
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function fmt(ts) {
+    if (!ts) return "—";
+    var d = new Date(ts);
+    return isNaN(d.getTime()) ? "—" : d.toLocaleString("zh-CN", { hour12: false });
+  }
+
+  function api(path, options) {
+    return fetch(path, options).then(function (res) {
+      if (!res.ok) return res.text().then(function (text) { throw new Error(text || ("HTTP " + res.status)); });
+      return res.json();
+    });
+  }
+
+  function scheduleText(task) {
+    var s = task.schedule || {};
+    if (s.kind === "daily") return "每天 " + esc(s.time || "09:00");
+    if (s.kind === "weekly") {
+      var names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+      return "每" + names[Number(s.weekday) || 0] + " " + esc(s.time || "09:00");
+    }
+    return "每 " + (Number(s.minutes) || 60) + " 分钟";
+  }
+
+  var frameState = {};
+  function loadFrame(name) {
+    var frame = document.querySelector('[data-frame="' + name + '"]');
+    if (!frame) return;
+    if (frameState[name] === "loaded" || frameState[name] === "loading") return;
+    var panel = document.getElementById("panel-" + name);
+    var retry = frameState[name] === "error";
+    var oldError = panel.querySelector(".frame-error");
+    if (oldError) panel.removeChild(oldError);
+    frameState[name] = "loading";
+    frame.onload = function () {
+      try {
+        var doc = frame.contentDocument;
+        var text = doc && doc.body ? String(doc.body.innerText || doc.body.textContent || "").trim() : "";
+        if (!text || /^\{[\s\S]*"error"/.test(text)) {
+          frame.onerror();
+          return;
+        }
+        if (doc && doc.head && !doc.getElementById("oc-frame-style")) {
+          var style = doc.createElement("style");
+          style.id = "oc-frame-style";
+          style.textContent = ".topbar{display:none!important}body{padding-top:10px!important}";
+          doc.head.appendChild(style);
+        }
+      } catch (e) {}
+      frameState[name] = "loaded";
+    };
+    frame.onerror = function () {
+      frameState[name] = "error";
+      var box = document.createElement("div");
+      box.className = "task-error frame-error";
+      var msg = document.createElement("span");
+      msg.textContent = "页面加载失败。";
+      var btn = document.createElement("button");
+      btn.className = "btn mini";
+      btn.type = "button";
+      btn.textContent = "重试";
+      btn.addEventListener("click", function () {
+        frameState[name] = "error";
+        loadFrame(name);
+      });
+      box.appendChild(msg);
+      box.appendChild(btn);
+      panel.insertBefore(box, frame);
+    };
+    frame.src = "/" + name + (retry ? "?retry=" + Date.now() : "");
+  }
+
+  function selectTab(name) {
+    $$(".agent-tab").forEach(function (tab) {
+      tab.classList.toggle("active", tab.getAttribute("data-tab") === name);
+    });
+    $$(".agent-panel").forEach(function (panel) {
+      panel.hidden = panel.id !== "panel-" + name;
+    });
+    if (name !== "tasks" && name !== "skills") loadFrame(name);
+    if (name === "skills") loadSkills();
+  }
+
+  $("#agent-tabs").addEventListener("click", function (e) {
+    var tab = e.target.closest ? e.target.closest(".agent-tab") : null;
+    if (tab) selectTab(tab.getAttribute("data-tab"));
+  });
+
+  var editingId = null;
+  var tasks = [];
+
+  function showError(message) {
+    var box = $("#task-error");
+    box.textContent = message || "";
+    box.hidden = !message;
+  }
+
+  function clearForm() {
+    editingId = null;
+    $("#task-form").reset();
+    $("#task-enabled").checked = true;
+    $("#task-auto-approve").checked = true;
+    $("#task-form-title").textContent = "新建定时任务";
+    $("#task-submit").textContent = "创建任务";
+    showError("");
+    syncScheduleFields();
+  }
+
+  function openModal(task) {
+    if (task) fillForm(task);
+    else clearForm();
+    $("#task-modal").hidden = false;
+    setTimeout(function () { $("#task-name").focus(); }, 0);
+  }
+
+  function closeModal() {
+    $("#task-modal").hidden = true;
+    clearForm();
+  }
+
+  function syncScheduleFields() {
+    var kind = $("#task-kind").value;
+    $("#task-interval-row").hidden = kind !== "interval";
+    $("#task-time-row").hidden = kind === "interval";
+    $("#task-weekday-wrap").hidden = kind !== "weekly";
+  }
+
+  function fillForm(task) {
+    editingId = task.id;
+    $("#task-name").value = task.name || "";
+    $("#task-prompt").value = task.prompt || "";
+    var s = task.schedule || {};
+    $("#task-kind").value = s.kind || "interval";
+    $("#task-minutes").value = Number(s.minutes) || 60;
+    $("#task-time").value = s.time || "09:00";
+    $("#task-weekday").value = String(Number(s.weekday) || 0);
+    $("#task-session").value = task.sessionID || "";
+    $("#task-enabled").checked = !!task.enabled;
+    $("#task-auto-approve").checked = task.autoApprove !== false;
+    $("#task-form-title").textContent = "编辑定时任务";
+    $("#task-submit").textContent = "保存修改";
+    syncScheduleFields();
+    $("#task-name").focus();
+  }
+
+  function taskStatus(t) {
+    return t.status || (t.lastError ? "failed" : "idle");
+  }
+
+  function statusText(status) {
+    if (status === "running") return "运行中";
+    if (status === "succeeded") return "成功";
+    if (status === "failed") return "失败";
+    return "待运行";
+  }
+
+  function historyBody(task) {
+    var history = Array.isArray(task.history) ? task.history : [];
+    var html =
+      '<div class="task-history-head"><strong>执行记录（' +
+      history.length + "）</strong>" +
+      '<button class="btn small danger" data-action="clear-history" data-id="' +
+      esc(task.id) + '">清空</button></div>';
+    if (!history.length) {
+      html += '<div class="task-empty">暂无执行记录</div>';
+    } else {
+      html += '<div class="task-history-list">';
+      for (var i = 0; i < history.length; i++) {
+        var h = history[i];
+        html +=
+          '<div class="history-item ' + (h.ok ? "ok" : "failed") + '">' +
+          '<div class="history-head"><span class="history-dot"></span>' +
+          "<span>" + esc(fmt(h.at)) + "</span>" +
+          "<span>" + (h.ok ? "成功" : "失败") + "</span>" +
+          (h.sessionID ? "<span>" + esc(String(h.sessionID).slice(0, 12)) + "</span>" : "") +
+          "</div>" +
+          (h.result ? '<pre class="history-result">' + esc(h.result) + "</pre>" : "") +
+          (h.error ? '<div class="task-error-line">' + esc(h.error) + "</div>" : "") +
+          "</div>";
+      }
+      html += "</div>";
+    }
+    return html;
+  }
+
+  function openHistoryModal(task) {
+    $("#history-modal-title").textContent = (task.name || "定时任务") + " · 执行记录";
+    $("#history-modal-body").innerHTML = historyBody(task);
+    $("#history-modal").hidden = false;
+  }
+
+  function closeHistoryModal() {
+    $("#history-modal").hidden = true;
+    $("#history-modal-body").innerHTML = "";
+  }
+
+  function renderTasks() {
+    var box = $("#task-list");
+    if (!tasks.length) {
+      box.innerHTML = '<div class="task-empty">还没有定时任务。</div>';
+      updateTaskPolling();
+      return;
+    }
+    var html = "";
+    for (var i = 0; i < tasks.length; i++) {
+      var t = tasks[i];
+      var status = taskStatus(t);
+      var running = status === "running";
+      html +=
+        '<article class="task-card' + (t.enabled ? "" : " disabled") + '">' +
+        '<div class="task-card-head"><strong>' + esc(t.name || "定时任务") + "</strong>" +
+        '<span class="task-badge">' + (t.enabled ? "启用" : "停用") + "</span>" +
+        '<span class="task-status status-' + esc(status) + '">' + statusText(status) + "</span></div>" +
+        '<div class="task-prompt">' + esc(t.prompt || "") + "</div>" +
+        '<div class="task-meta"><span>' + scheduleText(t) + "</span>" +
+        "<span>下次：" + esc(fmt(t.nextRun)) + "</span>" +
+        "<span>上次：" + esc(fmt(t.lastRun)) + "</span>" +
+        (t.finishedAt ? "<span>完成：" + esc(fmt(t.finishedAt)) + "</span>" : "") +
+        "<span>会话：" + esc(t.sessionID ? t.sessionID.slice(0, 16) + "…" : "自动新建") + "</span>" +
+        "<span>权限：" + (t.autoApprove !== false ? "自动允许" : "需确认") + "</span></div>" +
+        (t.lastError ? '<div class="task-error-line">' + esc(t.lastError) + "</div>" : "") +
+        '<div class="task-actions">' +
+        '<button class="btn small" data-action="run" data-id="' + esc(t.id) + '"' +
+        (running ? " disabled" : "") + ">" +
+        (running ? "运行中" : status === "idle" ? "立即运行" : "重新运行") + "</button>" +
+        '<button class="btn small" data-action="toggle" data-id="' + esc(t.id) + '">' + (t.enabled ? "停用" : "启用") + "</button>" +
+        '<button class="btn small" data-action="edit" data-id="' + esc(t.id) + '">编辑</button>' +
+        '<button class="btn small danger" data-action="delete" data-id="' + esc(t.id) + '">删除</button>' +
+        '<button class="btn small" data-action="history" data-id="' + esc(t.id) + '">' +
+        "历史（" + (Array.isArray(t.history) ? t.history.length : 0) + "）</button>" +
+        "</div>" +
+        "</article>";
+    }
+    box.innerHTML = html;
+    updateTaskPolling();
+  }
+
+  var skills = [];
+
+  function showSkillError(message) {
+    var box = $("#skill-error");
+    if (!box) return;
+    box.textContent = message || "";
+    box.hidden = !message;
+  }
+
+  function loadSkills() {
+    var box = $("#skill-list");
+    showSkillError("");
+    if (box) box.innerHTML = '<div class="task-empty">加载中…</div>';
+    api("/api/skills").then(function (data) {
+      skills = Array.isArray(data.skills) ? data.skills : [];
+      renderSkills();
+    }).catch(function (err) {
+      if (box) box.innerHTML = '<div class="task-error-line">' + esc(err.message) + "</div>";
+    });
+  }
+
+  function renderSkills() {
+    var box = $("#skill-list");
+    if (!box) return;
+    if (!skills.length) {
+      box.innerHTML = '<div class="task-empty">没有发现任何 skill。</div>';
+      return;
+    }
+    var html = "";
+    for (var i = 0; i < skills.length; i++) {
+      var s = skills[i];
+      var on = !!s.enabled;
+      html +=
+        '<article class="skill-card' + (on ? "" : " off") + '">' +
+        '<div class="skill-card-head"><strong>' + esc(s.name || s.id) + "</strong>" +
+        '<span class="skill-badge ' + (on ? "on" : "off") + '">' + (on ? "启用" : "停用") + "</span>" +
+        (!s.auto_invoke ? '<span class="skill-badge manual">仅手动</span>' : "") +
+        '<span class="spacer"></span>' +
+        (s.auto_invoke
+          ? '<button class="btn small" data-action="toggle-skill" data-id="' + esc(s.id) + '">' +
+            (on ? "停用" : "启用") + "</button>"
+          : '<button class="btn small" disabled title="frontmatter 禁止自动调用">仅手动</button>') +
+        "</div>" +
+        (s.description ? '<div class="skill-desc">' + esc(s.description) + "</div>" : '<div class="skill-desc muted">无 description，模型不会自动发现</div>') +
+        '<div class="skill-path">ID: ' + esc(s.id) + " · " + esc(s.path || "") + "</div>" +
+        "</article>";
+    }
+    box.innerHTML = html;
+  }
+
+  var taskPollTimer = null;
+  function updateTaskPolling() {
+    var hasRunning = tasks.some(function (t) { return taskStatus(t) === "running"; });
+    if (hasRunning && !taskPollTimer) {
+      taskPollTimer = setInterval(loadTasks, 5000);
+    } else if (!hasRunning && taskPollTimer) {
+      clearInterval(taskPollTimer);
+      taskPollTimer = null;
+    }
+  }
+
+  function loadTasks() {
+    return api("/api/scheduled-tasks").then(function (list) {
+      tasks = Array.isArray(list) ? list : [];
+      renderTasks();
+    }).catch(function (err) {
+      $("#task-list").innerHTML =
+        '<div class="task-error-line">加载任务失败：' + esc(err.message) + "</div>";
+    });
+  }
+
+  function loadSessions() {
+    return api("/api/sessions").then(function (list) {
+      var select = $("#task-session");
+      var current = select.value;
+      select.innerHTML = '<option value="">（自动新建会话）</option>';
+      (Array.isArray(list) ? list : []).forEach(function (s) {
+        var opt = document.createElement("option");
+        opt.value = s.id;
+        opt.textContent = (s.title || "新会话") + " · " + String(s.id).slice(0, 12);
+        select.appendChild(opt);
+      });
+      select.value = current;
+    }).catch(function () {});
+  }
+
+  $("#task-kind").addEventListener("change", syncScheduleFields);
+  $("#task-new").addEventListener("click", function () { openModal(null); });
+  $("#task-cancel").addEventListener("click", closeModal);
+  $("#task-modal-close").addEventListener("click", closeModal);
+  $("#task-modal-backdrop").addEventListener("click", closeModal);
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && !$("#task-modal").hidden) closeModal();
+  });
+  $("#task-refresh").addEventListener("click", function () { loadTasks(); loadSessions(); });
+
+  $("#task-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var prompt = $("#task-prompt").value.trim();
+    if (!prompt) { showError("请填写执行指令"); return; }
+    var kind = $("#task-kind").value;
+    var schedule = kind === "interval"
+      ? { kind: "interval", minutes: Math.max(1, parseInt($("#task-minutes").value, 10) || 60) }
+      : { kind: kind, time: $("#task-time").value || "09:00" };
+    if (kind === "weekly") schedule.weekday = parseInt($("#task-weekday").value, 10) || 0;
+    var payload = {
+      name: $("#task-name").value.trim() || "定时任务",
+      prompt: prompt,
+      schedule: schedule,
+      sessionID: $("#task-session").value,
+      enabled: $("#task-enabled").checked,
+      autoApprove: $("#task-auto-approve").checked
+    };
+    var url = editingId
+      ? "/api/scheduled-tasks/" + encodeURIComponent(editingId)
+      : "/api/scheduled-tasks";
+    api(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function () {
+      closeModal();
+      return loadTasks();
+    }).catch(function (err) { showError("保存失败：" + err.message); });
+  });
+
+  $("#task-list").addEventListener("click", function (e) {
+    var btn = e.target.closest ? e.target.closest("button[data-action]") : null;
+    if (!btn) return;
+    var id = btn.getAttribute("data-id");
+    var action = btn.getAttribute("data-action");
+    var task = null;
+    for (var i = 0; i < tasks.length; i++) if (tasks[i].id === id) task = tasks[i];
+    if (action === "edit" && task) { openModal(task); return; }
+    if (action === "history" && task) { openHistoryModal(task); return; }
+    if (action === "delete") {
+      if (!window.confirm("删除这个定时任务？")) return;
+      api("/api/scheduled-tasks/" + encodeURIComponent(id), { method: "DELETE" })
+        .then(loadTasks).catch(function (err) { showError(err.message); });
+      return;
+    }
+    var body = action === "run" ? { action: "run" } : { enabled: !task.enabled };
+    api("/api/scheduled-tasks/" + encodeURIComponent(id), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(loadTasks).catch(function (err) { showError(err.message); });
+  });
+
+  $("#history-modal-close").addEventListener("click", closeHistoryModal);
+  $("#history-modal-backdrop").addEventListener("click", closeHistoryModal);
+  $("#history-modal-body").addEventListener("click", function (e) {
+    var btn = e.target.closest ? e.target.closest("button[data-action='clear-history']") : null;
+    if (!btn) return;
+    var id = btn.getAttribute("data-id");
+    if (!window.confirm("清空这个任务的执行记录？")) return;
+    api("/api/scheduled-tasks/" + encodeURIComponent(id), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "clear_history" })
+    }).then(function () {
+      closeHistoryModal();
+      return loadTasks();
+    }).catch(function (err) { showError(err.message); });
+  });
+
+  $("#skill-refresh").addEventListener("click", loadSkills);
+  $("#skill-restart").addEventListener("click", function () {
+    if (!window.confirm("重启 OpenCode 服务？当前会话可能需要重新连接。")) return;
+    api("/api/settings/restart", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({})
+    }).then(function () {
+      window.setTimeout(loadSkills, 3000);
+    }).catch(function (err) { showSkillError(err.message); });
+  });
+  $("#skill-list").addEventListener("click", function (e) {
+    var btn = e.target.closest ? e.target.closest("button[data-action='toggle-skill']") : null;
+    if (!btn) return;
+    var id = btn.getAttribute("data-id");
+    var item = null;
+    for (var i = 0; i < skills.length; i++) if (skills[i].id === id) item = skills[i];
+    if (!item) return;
+    var enabled = !item.enabled;
+    btn.disabled = true;
+    api("/api/skills/" + encodeURIComponent(id), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: enabled })
+    }).then(function () {
+      item.enabled = enabled;
+      renderSkills();
+    }).catch(function (err) {
+      btn.disabled = false;
+      showSkillError(err.message);
+    });
+  });
+
+  $("#logout").addEventListener("click", function () {
+    fetch("/api/logout", { method: "POST" }).then(function () {
+      location.replace("/login");
+    });
+  });
+
+  syncScheduleFields();
+  selectTab("tasks");
+  loadTasks();
+  loadSessions();
+})();

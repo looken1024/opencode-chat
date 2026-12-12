@@ -11,3 +11,7 @@ knowledge.json.tmp
 .web-supervisor.pid
 static.bak.*/
 uploads/
+server.py.bak.*
+scheduled_tasks.json
+skill_permissions.json
+ensure_opencode_serve.sh

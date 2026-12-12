@@ -31,7 +31,22 @@
     scrollJump: $("#scroll-jump"),
     scrollJumpIcon: $("#scroll-jump-icon"),
     statusBanner: $("#status-banner"),
+    agentDetail: $("#agent-detail"),
+    agentDetailBody: $("#agent-detail-body"),
+    agentDetailTitle: $("#agent-detail-title"),
+    agentDetailStatus: $("#agent-detail-status"),
+    agentDetailClose: $("#agent-detail-close"),
   };
+
+  function showNavLoading(url) {
+    var overlay = document.getElementById("nav-loading");
+    if (!overlay) {
+      location.replace(url);
+      return;
+    }
+    overlay.hidden = false;
+    window.setTimeout(function () { location.replace(url); }, 80);
+  }
 
   var PAGE_SIZE = 50;
 
@@ -55,6 +70,8 @@
     pendingUser: null, // optimistic user message awaiting server echo
     questions: [], // pending question requests
     questionDrafts: {}, // requestID -> { [qIndex]: {selected:[], custom:""} }
+    permissions: [], // pending tool-permission requests
+    permissionBusy: {}, // permissionID -> true while a reply is in flight
     attachments: [], // pending attachments for the next message
     autoCompact: null, // { enabled, tokens, kb } from /api/auto-compact
     recovering: false, // upstream service is restarting; polling for recovery
@@ -64,6 +81,8 @@
     lastSendAt: 0, // when the current turn was sent (to associate errors)
     sessionStatus: {}, // sessionID -> { type, message, action, next, attempt }
     statusKey: "", // last applied status, to avoid needless re-renders
+    editingSessionId: null, // session whose title is being edited inline
+    detailMessageId: null, // assistant message whose execution detail is open
   };
 
   // ---------------------------------------------------------------- utils
@@ -329,6 +348,8 @@
     return out.join("\n");
   }
 
+  var API_TIMEOUT_MS = 120000;
+
   function api(path, options) {
     options = options || {};
     var init = { method: options.method || "GET", headers: {} };
@@ -336,7 +357,35 @@
       init.headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(options.body);
     }
-    return fetch(path, init).then(function (res) {
+    // Guard against a stalled request leaving the UI (e.g. the composer's
+    // "sending" state) stuck forever. The upstream long-running work now runs
+    // on the server in the background, so requests should return quickly.
+    var ctrl =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    var timedOut = false;
+    var timer = null;
+    if (ctrl) {
+      init.signal = ctrl.signal;
+      timer = setTimeout(function () {
+        timedOut = true;
+        try {
+          ctrl.abort();
+        } catch (e) {}
+      }, options.timeout || API_TIMEOUT_MS);
+    }
+    return fetch(path, init)
+      .catch(function (err) {
+        if (timedOut) throw new Error("请求超时，请重试");
+        throw err;
+      })
+      .then(function (res) {
+        if (timer) clearTimeout(timer);
+        return res;
+      }, function (err) {
+        if (timer) clearTimeout(timer);
+        throw err;
+      })
+      .then(function (res) {
       return res.text().then(function (txt) {
         var data = null;
         if (txt) {
@@ -424,14 +473,41 @@
     return "";
   }
 
+  function customTitleKey(id) {
+    return "occhat.customTitle." + id;
+  }
+
+  function getCustomTitle(id) {
+    if (!id) return "";
+    try {
+      return localStorage.getItem(customTitleKey(id)) || "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function setCustomTitle(id, text) {
+    if (!id) return;
+    try {
+      if (text) localStorage.setItem(customTitleKey(id), text);
+      else localStorage.removeItem(customTitleKey(id));
+    } catch (e) {}
+  }
+
   function sessionDisplayTitle(s) {
     if (!s) return "未命名会话";
+    // A manually edited title always wins and is never auto-updated again.
+    var custom = getCustomTitle(s.id);
+    if (custom) return custom;
     var last = getLastUserText(s.id);
     if (last) return last;
     return s.title || "未命名会话";
   }
 
   function renderSessions() {
+    // Don't rebuild the list while a title is being edited inline, otherwise
+    // a background refresh would destroy the input mid-edit.
+    if (state.editingSessionId) return;
     var html = "";
     if (!state.sessions.length) {
       html = '<div class="empty" style="padding:30px 10px">还没有会话</div>';
@@ -454,6 +530,9 @@
           escapeHtml(timeAgo(s.time && (s.time.updated || s.time.created))) +
           "</div>" +
           "</div>" +
+          '<button class="s-edit" data-edit="' +
+          escapeHtml(s.id) +
+          '" title="重命名会话">✎</button>' +
           '<button class="s-del" data-del="' +
           escapeHtml(s.id) +
           '" title="删除会话">×</button>' +
@@ -463,7 +542,55 @@
     els.sessionList.innerHTML = html;
   }
 
+  function beginEditSessionTitle(id, titleEl) {
+    if (!id || !titleEl || state.editingSessionId) return;
+    state.editingSessionId = id;
+    var input = document.createElement("input");
+    input.type = "text";
+    input.className = "s-title-input";
+    input.maxLength = 120;
+    input.value = titleEl.textContent || "";
+    titleEl.textContent = "";
+    titleEl.appendChild(input);
+    // Stop taps on the input from selecting/opening the session.
+    input.addEventListener("click", function (e) { e.stopPropagation(); });
+    input.addEventListener("mousedown", function (e) { e.stopPropagation(); });
+    var done = false;
+    function finish(commit) {
+      if (done) return;
+      done = true;
+      var v = input.value.replace(/\s+/g, " ").trim();
+      state.editingSessionId = null;
+      if (commit && v) setCustomTitle(id, v.slice(0, 120));
+      renderSessions();
+      if (id === state.currentId) updateHeader();
+    }
+    input.addEventListener("keydown", function (e) {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        finish(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener("blur", function () { finish(true); });
+    setTimeout(function () {
+      try {
+        input.focus();
+        input.select();
+      } catch (e) {}
+    }, 0);
+  }
+
+  function isVisibleSession(s) {
+    return !!(s && s.id && !s.parentID);
+  }
+
   function sortSessions() {
+    // Subagent sessions live under a parent session; never show them.
+    state.sessions = state.sessions.filter(isVisibleSession);
     // Guard against the same session being added twice: the optimistic
     // `unshift` after creating a session and the SSE `session.created` event
     // can race, which would otherwise show duplicate entries in the sidebar.
@@ -491,7 +618,7 @@
   function loadSessions() {
     return api("/api/sessions")
       .then(function (list) {
-        state.sessions = Array.isArray(list) ? list : [];
+        state.sessions = Array.isArray(list) ? list.filter(isVisibleSession) : [];
         sortSessions();
         renderSessions();
         if (state.currentId && !currentSession()) {
@@ -515,6 +642,7 @@
   // local last-user naming or the current selection.
   function mergeSessions(list) {
     if (!Array.isArray(list)) return;
+    list = list.filter(isVisibleSession);
     var byId = {};
     for (var i = 0; i < state.sessions.length; i++) {
       byId[state.sessions[i].id] = state.sessions[i];
@@ -574,6 +702,45 @@
     return 0;
   }
 
+  // Tokens used by a single assistant turn (not cumulative across the session).
+  function turnTokenInfo(info) {
+    var tk = info && info.tokens;
+    if (!tk) return null;
+    var inp = Number(tk.input || 0);
+    var out = Number(tk.output || 0);
+    var rea = Number(tk.reasoning || 0);
+    var c = tk.cache || {};
+    var cr = Number(c.read || 0);
+    var cw = Number(c.write || 0);
+    var total = inp + out + rea;
+    if (!total && tk.total != null) total = Number(tk.total) || 0;
+    if (!total && !cr && !cw) return null;
+    return {
+      input: inp,
+      output: out,
+      reasoning: rea,
+      cacheRead: cr,
+      cacheWrite: cw,
+      total: total,
+    };
+  }
+
+  function messageUsageHtml(info) {
+    var u = turnTokenInfo(info);
+    if (!u) return "";
+    var tip = "入 " + u.input + " · 出 " + u.output;
+    if (u.reasoning) tip += " · 思考 " + u.reasoning;
+    if (u.cacheRead) tip += " · 缓存读 " + u.cacheRead;
+    if (u.cacheWrite) tip += " · 缓存写 " + u.cacheWrite;
+    return (
+      '<div class="msg-usage" title="' +
+      escapeHtml(tip) +
+      '">本轮 ' +
+      fmtWan(u.total) +
+      " tok</div>"
+    );
+  }
+
   function loadAutoCompact() {
     api("/api/auto-compact")
       .then(function (d) {
@@ -592,22 +759,6 @@
     }
     els.chatTitle.textContent = sessionDisplayTitle(s);
     var bits = [];
-    var ctx = currentContextTokens();
-    if (ctx) {
-      var label = "上下文 " + fmtWan(ctx);
-      if (
-        state.autoCompact &&
-        state.autoCompact.enabled &&
-        state.autoCompact.tokens
-      ) {
-        label += " / " + fmtWan(state.autoCompact.tokens);
-      }
-      bits.push(label);
-    }
-    if (s.tokens) {
-      var cum = (s.tokens.input || 0) + (s.tokens.output || 0);
-      if (cum) bits.push("累计 " + fmtWan(cum));
-    }
     if (typeof s.cost === "number" && s.cost > 0) {
       bits.push("$" + s.cost.toFixed(4));
     }
@@ -624,6 +775,7 @@
     localStorage.setItem("occhat.current", id);
     state.order = [];
     state.messages = {};
+    closeAgentDetail();
     state.busy = false;
     state.lastErrorAt = 0;
     state.messageLimit = PAGE_SIZE;
@@ -638,6 +790,7 @@
     closeModelMenu();
     els.sidebar.classList.remove("open");
     renderQuestionPanel();
+    renderPermissionPanel();
     els.input.focus();
 
     return loadSessionMessages(id, PAGE_SIZE, false);
@@ -1236,6 +1389,7 @@
     requestAnimationFrame(function () {
       state.renderQueued = false;
       renderMessages(false);
+      renderAgentDetail();
     });
   }
 
@@ -1260,21 +1414,57 @@
     return false;
   }
 
+  function isMessageStreaming(msg) {
+    var info = (msg && msg.info) || {};
+    return !!(info.time && !info.time.completed && !info.error);
+  }
+
+  function messageHasDetails(msg) {
+    var order = (msg && msg.partOrder) || [];
+    for (var i = 0; i < order.length; i++) {
+      var p = msg.parts[order[i]];
+      if (!p) continue;
+      if (p.type === "reasoning" && p.text) return true;
+      if (p.type === "tool") return true;
+    }
+    return false;
+  }
+
+  function collectMessageDetails(msg) {    var reasoning = "";
+    var tools = [];
+    var order = (msg && msg.partOrder) || [];
+    for (var i = 0; i < order.length; i++) {
+      var p = msg.parts[order[i]];
+      if (!p) continue;
+      if (p.type === "reasoning") {
+        if (p.text) reasoning += (reasoning ? "\n" : "") + p.text;
+      } else if (p.type === "tool") {
+        tools.push(p);
+      }
+    }
+    return { reasoning: reasoning, tools: tools };
+  }
+
+  function thinkingDotsHtml(messageID) {
+    return (
+      '<button type="button" class="thinking-dots" data-detail-mid="' +
+      escapeHtml(messageID) +
+      '" title="查看执行详情" aria-label="查看执行详情">' +
+      "<i></i><i></i><i></i></button>"
+    );
+  }
+
   function partsHtml(msg) {
     var html = "";
-    var reasoningText = "";
-    var toolsHtml = "";
     var filesHtml = "";
     var textParts = [];
     var order = msg.partOrder || [];
     for (var i = 0; i < order.length; i++) {
       var p = msg.parts[order[i]];
       if (!p) continue;
-      if (p.type === "reasoning") {
-        if (p.text) reasoningText += (reasoningText ? "\n" : "") + p.text;
-      } else if (p.type === "tool") {
-        toolsHtml += toolHtml(p);
-      } else if (p.type === "compaction") {
+      // Reasoning / tool parts are intentionally not rendered inline; they are
+      // hidden behind the "thinking" dots and shown in the detail dialog.
+      if (p.type === "compaction") {
         html += '<div class="compaction-note">上下文已自动压缩</div>';
       } else if (p.type === "file") {
         filesHtml += fileChipHtml(p);
@@ -1282,13 +1472,6 @@
         if (p.text && !p.ignored && !p.synthetic) textParts.push(p.text);
       }
     }
-    if (reasoningText) {
-      html +=
-        '<div class="reasoning"><div class="reasoning-label">思考</div>' +
-        escapeHtml(reasoningText) +
-        "</div>";
-    }
-    if (toolsHtml) html += '<div class="tools">' + toolsHtml + "</div>";
     if (textParts.length) {
       html += '<div class="md">' + renderMarkdown(textParts.join("\n\n")) + "</div>";
     }
@@ -1351,6 +1534,116 @@
     );
   }
 
+  // ------------------------------------------------- agent execution detail
+  // The chat itself only shows three "thinking" dots. The full reasoning text
+  // and tool activity are rendered on demand in this dialog, and refreshed in
+  // real time as new events arrive.
+  function toolStatusText(p) {
+    var st = (p.state && p.state.status) || "running";
+    if (st === "completed") return "完成";
+    if (st === "error") return "失败";
+    if (st === "pending") return "等待";
+    return "执行中";
+  }
+
+  function toolDetailHtml(p) {
+    var st = (p.state && p.state.status) || "running";
+    var label = p.tool || "tool";
+    var title = toolTitle(p);
+    var sec = runningSeconds(p);
+    var cls =
+      "ad-tool " +
+      (st === "completed" ? "done" : st === "error" ? "error" : "running");
+    var html = '<div class="' + cls + '">';
+    html +=
+      '<div class="ad-tool-head"><span class="t-dot"></span>' +
+      '<span class="ad-tool-name">' +
+      escapeHtml(label) +
+      "</span>" +
+      '<span class="ad-tool-state">' +
+      escapeHtml(toolStatusText(p));
+    if (st === "running" && sec) html += " · " + escapeHtml(elapsedText(sec));
+    html += "</span></div>";
+    if (title) html += '<div class="ad-tool-title">' + escapeHtml(title) + "</div>";
+    var inp = (p.state && p.state.input) || {};
+    if (inp.command && String(inp.command) !== title) {
+      html +=
+        '<pre class="ad-tool-cmd">' + escapeHtml(String(inp.command)) + "</pre>";
+    }
+    return html + "</div>";
+  }
+
+  function messageStatusText(msg) {
+    var info = (msg && msg.info) || {};
+    if (info.error) return "失败";
+    if (info.interrupted) return "中断";
+    if (isMessageStreaming(msg)) return "执行中";
+    if (info.time && info.time.completed) return "已完成";
+    return "";
+  }
+
+  function openAgentDetail(messageID) {
+    if (!els.agentDetail || !messageID) return;
+    state.detailMessageId = messageID;
+    els.agentDetail.hidden = false;
+    document.body.classList.add("agent-detail-open");
+    renderAgentDetail();
+  }
+
+  function closeAgentDetail() {
+    state.detailMessageId = null;
+    if (els.agentDetail) els.agentDetail.hidden = true;
+    document.body.classList.remove("agent-detail-open");
+  }
+
+  function renderAgentDetail() {
+    if (!els.agentDetail || els.agentDetail.hidden) return;
+    var msg = state.messages[state.detailMessageId];
+    if (!msg || !msg.info) {
+      closeAgentDetail();
+      return;
+    }
+    var details = collectMessageDetails(msg);
+    var streaming = isMessageStreaming(msg);
+    if (els.agentDetailTitle) els.agentDetailTitle.textContent = "Agent 执行详情";
+    if (els.agentDetailStatus) {
+      els.agentDetailStatus.textContent = messageStatusText(msg);
+      els.agentDetailStatus.className =
+        "agent-detail-status" +
+        (streaming ? " running" : msg.info.error ? " error" : "");
+    }
+    var html = "";
+    if (details.reasoning) {
+      html +=
+        '<div class="ad-section"><div class="ad-section-title">思考</div>' +
+        '<div class="ad-reasoning">' +
+        escapeHtml(details.reasoning) +
+        "</div></div>";
+    }
+    if (details.tools.length) {
+      html +=
+        '<div class="ad-section"><div class="ad-section-title">工具调用（' +
+        details.tools.length +
+        '）</div><div class="ad-tools">';
+      for (var i = 0; i < details.tools.length; i++) {
+        html += toolDetailHtml(details.tools[i]);
+      }
+      html += "</div></div>";
+    }
+    if (!html) {
+      html =
+        '<div class="ad-empty">' +
+        (streaming ? "正在思考…" : "本次回复没有可展示的执行详情。") +
+        "</div>";
+    }
+    var body = els.agentDetailBody;
+    if (!body) return;
+    var nearBottom =
+      body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+    body.innerHTML = html;
+    if (nearBottom) body.scrollTop = body.scrollHeight;
+  }
+
   function messageHtml(msg) {
     var info = msg.info || {};
     var role = info.role === "user" ? "user" : "assistant";
@@ -1369,15 +1662,11 @@
 
     var streaming =
       info.time && !info.time.completed && !info.error ? true : false;
-    var infoStatus = state.sessionStatus[info.sessionID];
-    var retrying = !!(infoStatus && infoStatus.type === "retry");
-    var inner = partsHtml(msg);
-    if (!inner && streaming && !retrying) {
-      inner = '<div class="typing"><i></i><i></i><i></i></div>';
-    } else if (streaming && inner) {
-      inner +=
-        '<span class="typing" style="margin-left:4px"><i></i><i></i><i></i></span>';
-    }
+    // While the agent is working the chat only shows three animated dots:
+    // intermediate text, reasoning and tool calls stay in the detail popup.
+    // Every render replaces them, so the final reply lands in this one bubble.
+    var inner = streaming ? "" : partsHtml(msg);
+    if (streaming) inner += thinkingDotsHtml(info.id);
     if (info.error) {
       var em =
         info.error.data && info.error.data.message
@@ -1390,13 +1679,42 @@
     if (info.interrupted) {
       inner += '<div class="msg-error">⚠ 服务已重启，本次生成中断</div>';
     }
-    body = '<div class="bubble">' + inner + "</div>";
+    body =
+      '<div class="bubble">' +
+      inner +
+      (streaming ? "" : messageUsageHtml(info)) +
+      "</div>";
     return (
       '<div class="row assistant">' +
       '<div class="avatar">OC</div>' +
       body +
       "</div>"
     );
+  }
+
+  // One user message, one agent message per turn: keep only the newest
+  // assistant message in each turn. While it is streaming, it shows only dots.
+  function visibleMessages() {
+    var result = [];
+    var lastAssistant = null;
+    function flush() {
+      if (lastAssistant) {
+        result.push(lastAssistant);
+        lastAssistant = null;
+      }
+    }
+    for (var i = 0; i < state.order.length; i++) {
+      var msg = state.messages[state.order[i]];
+      if (!msg || !msg.info) continue;
+      if (msg.info.role === "user") {
+        flush();
+        result.push(msg);
+      } else {
+        lastAssistant = msg;
+      }
+    }
+    flush();
+    return result;
   }
 
   function renderMessages(force) {
@@ -1415,9 +1733,9 @@
           (state.loadingMore ? "加载中…" : "加载更早的消息") +
           "</button></div>";
       }
-      for (var i = 0; i < state.order.length; i++) {
-        var msg = state.messages[state.order[i]];
-        if (msg && msg.info) html += messageHtml(msg);
+      var visible = visibleMessages();
+      for (var i = 0; i < visible.length; i++) {
+        html += messageHtml(visible[i]);
       }
       els.messages.innerHTML = html;
     }
@@ -1447,6 +1765,7 @@
   }
 
   function updateSendState() {
+    if (!els.send) return;
     var hasText = els.input.value.trim().length > 0;
     var hasAtt = state.attachments && state.attachments.length > 0;
     els.send.disabled = (!hasText && !hasAtt) || state.sending;
@@ -1786,6 +2105,7 @@
     api("/api/sessions/" + encodeURIComponent(id), { method: "DELETE" })
       .then(function () {
         try { localStorage.removeItem(lastUserKey(id)); } catch (e) {}
+        try { localStorage.removeItem(customTitleKey(id)); } catch (e) {}
         state.sessions = state.sessions.filter(function (s) {
           return s.id !== id;
         });
@@ -1822,6 +2142,7 @@
   }
 
   function setStatus(mode) {
+    if (!els.connDot || !els.connLabel) return;
     var on = mode === "on";
     els.connDot.className = "dot " + (on ? "on" : "off");
     if (mode === "on") els.connLabel.textContent = "已连接";
@@ -2006,6 +2327,7 @@
       });
     loadQuestions();
     loadProviders();
+    loadPermissions();
   }
 
   // ---------------------------------------------------------- session status
@@ -2080,10 +2402,7 @@
       if (!isRetry) kindClass = " error";
     } else {
       msg =
-        "正在执行工具 " +
-        running.label +
-        (running.title ? "：" + running.title.slice(0, 120) : "") +
-        "（已运行 " + elapsedText(running.sec) + "，响应慢可停止）";
+        "正在思考…（已运行 " + elapsedText(running.sec) + "，响应慢可停止）";
     }
 
     var html =
@@ -2131,7 +2450,23 @@
   function loadSessionStatus() {
     return api("/api/session/status")
       .then(function (map) {
-        state.sessionStatus = map && typeof map === "object" ? map : {};
+        var raw = map && typeof map === "object" ? map : {};
+        // Drop status entries for sessions that no longer exist (or belong to
+        // other directories). opencode keeps retry/busy state in memory even
+        // after a session is deleted, which would otherwise leak ghost entries.
+        var known = {};
+        for (var i = 0; i < state.sessions.length; i++) {
+          if (state.sessions[i] && state.sessions[i].id) {
+            known[state.sessions[i].id] = true;
+          }
+        }
+        if (state.currentId) known[state.currentId] = true;
+        var haveKnown = state.sessions.length > 0 || !!state.currentId;
+        var filtered = {};
+        for (var sid in raw) {
+          if (!haveKnown || known[sid]) filtered[sid] = raw[sid];
+        }
+        state.sessionStatus = filtered;
         applySessionStatus();
       })
       .catch(function () {});
@@ -2146,12 +2481,14 @@
       return;
     }
     if (handleQuestionEvent(evt)) return;
+    if (handlePermissionEvent(evt)) return;
     if (
       type === "session.created" ||
       type === "session.deleted" ||
       type === "session.updated"
     ) {
       var sinfo = p.info || p.session || {};
+      if (sinfo.parentID) return;
       if (sinfo.id) {
         var found = null;
         for (var i = 0; i < state.sessions.length; i++) {
@@ -2294,6 +2631,13 @@
         console.error("事件处理错误", err);
       }
     };
+    // The server emits this when the upstream event stream ended or was
+    // truncated mid-conversation. Without re-syncing, dropped deltas/tool
+    // results leave the UI frozen; refetch the authoritative state instead.
+    es.addEventListener("resync", function () {
+      resyncAfterReconnect(false);
+      loadPermissions();
+    });
   }
 
   // ------------------------------------------------------------------- init
@@ -2457,8 +2801,159 @@
     return false;
   }
 
+  // ----------------------------------------------------------- permissions
+  // opencode asks for approval before a tool touches paths outside the
+  // workspace (e.g. /etc, /tmp). If the web client never answers, the tool
+  // call stays "running" forever and the turn looks frozen / gets aborted.
+  function currentPermissions() {
+    var sid = state.currentId;
+    if (!sid) return [];
+    return (state.permissions || []).filter(function (p) {
+      return p.sessionID === sid;
+    });
+  }
+
+  function permissionCommandText(p) {
+    var meta = (p && p.metadata) || {};
+    if (meta.command) return String(meta.command);
+    if (meta.filepath) return String(meta.filepath);
+    if (meta.parentDir) return String(meta.parentDir);
+    return "";
+  }
+
+  function permissionCardHtml(p) {
+    var cmd = permissionCommandText(p);
+    var patterns = Array.isArray(p.patterns) ? p.patterns : [];
+    var busy = !!state.permissionBusy[p.id];
+    var kind = p.permission || "permission";
+    var label =
+      kind === "external_directory"
+        ? "需要访问工作区外的目录"
+        : kind === "edit"
+        ? "需要修改文件"
+        : kind === "read"
+        ? "需要读取文件"
+        : "需要授权";
+    var html = '<div class="perm-card" data-pid="' + escapeHtml(p.id) + '">';
+    html +=
+      '<div class="q-head"><span class="perm-badge">需要授权</span>' +
+      '<span class="q-title">' + escapeHtml(label) + "</span></div>";
+    if (patterns.length) {
+      html += '<div class="perm-patterns">';
+      for (var i = 0; i < patterns.length; i++) {
+        html += '<span class="perm-pattern">' + escapeHtml(patterns[i]) + "</span>";
+      }
+      html += "</div>";
+    }
+    if (cmd) html += '<pre class="perm-cmd">' + escapeHtml(cmd) + "</pre>";
+    html +=
+      '<div class="perm-actions">' +
+      '<button type="button" class="q-btn ghost" data-paction="reject"' +
+      (busy ? " disabled" : "") + ">拒绝</button>" +
+      '<button type="button" class="q-btn ghost" data-paction="always"' +
+      (busy ? " disabled" : "") + ">始终允许</button>" +
+      '<button type="button" class="q-btn primary" data-paction="once"' +
+      (busy ? " disabled" : "") + ">允许一次</button>" +
+      "</div>";
+    html +=
+      '<div class="q-error" id="perr-' + escapeHtml(p.id) + '" hidden></div>';
+    html += "</div>";
+    return html;
+  }
+
+  function renderPermissionPanel() {
+    var panel = document.getElementById("permission-panel");
+    if (!panel) return;
+    var list = currentPermissions();
+    if (!list.length) {
+      panel.hidden = true;
+      panel.innerHTML = "";
+      return;
+    }
+    var html = "";
+    for (var i = 0; i < list.length; i++) html += permissionCardHtml(list[i]);
+    panel.hidden = false;
+    panel.innerHTML = html;
+  }
+
+  function showPermissionError(pid, msg) {
+    var el = document.getElementById("perr-" + pid);
+    if (!el) return;
+    el.hidden = !msg;
+    el.textContent = msg || "";
+  }
+
+  function removePermission(pid) {
+    state.permissions = (state.permissions || []).filter(function (p) {
+      return p.id !== pid;
+    });
+    delete state.permissionBusy[pid];
+    renderPermissionPanel();
+  }
+
+  function replyPermission(pid, reply) {
+    if (!pid || state.permissionBusy[pid]) return;
+    state.permissionBusy[pid] = true;
+    renderPermissionPanel();
+    api("/api/permissions/" + encodeURIComponent(pid) + "/reply", {
+      method: "POST",
+      body: { reply: reply },
+    })
+      .then(function () {
+        removePermission(pid);
+        loadQuestions();
+        loadSessionStatus();
+      })
+      .catch(function (err) {
+        delete state.permissionBusy[pid];
+        renderPermissionPanel();
+        showPermissionError(pid, "操作失败：" + err.message);
+      });
+  }
+
+  function loadPermissions() {
+    return api("/api/permissions")
+      .then(function (list) {
+        var arr = Array.isArray(list) ? list : [];
+        // Preserve in-flight busy markers.
+        state.permissions = arr;
+        renderPermissionPanel();
+      })
+      .catch(function () {});
+  }
+
+  function handlePermissionEvent(evt) {
+    var type = evt.type;
+    var p = evt.properties || {};
+    if (type === "permission.updated" || type === "permission.asked") {
+      var req = p.permission || p;
+      if (!req || !req.id) {
+        loadPermissions();
+        return true;
+      }
+      var found = false;
+      for (var i = 0; i < state.permissions.length; i++) {
+        if (state.permissions[i].id === req.id) {
+          state.permissions[i] = req;
+          found = true;
+          break;
+        }
+      }
+      if (!found) state.permissions.push(req);
+      renderPermissionPanel();
+      return true;
+    }
+    if (type === "permission.replied") {
+      var rid = p.permissionID || p.requestID || p.id;
+      if (rid) removePermission(rid);
+      else loadPermissions();
+      return true;
+    }
+    return false;
+  }
+
   function bind() {
-    els.send.addEventListener("click", sendMessage);
+    if (els.send) els.send.addEventListener("click", sendMessage);
     els.newSession.addEventListener("click", function () {
       createSession().catch(function (err) {
         alert("新建会话失败：" + err.message);
@@ -2535,8 +3030,21 @@
     els.messages.addEventListener("click", function (e) {
       var more = e.target.closest ? e.target.closest("#load-more") : null;
       if (more) loadMore();
+      var dots = e.target.closest ? e.target.closest("[data-detail-mid]") : null;
+      if (dots) openAgentDetail(dots.getAttribute("data-detail-mid"));
     });
     els.sessionList.addEventListener("click", function (e) {
+      var edit = e.target.closest ? e.target.closest("[data-edit]") : null;
+      if (edit) {
+        e.stopPropagation();
+        var editItem = edit.closest("[data-id]");
+        var editTitle =
+          editItem && editItem.querySelector
+            ? editItem.querySelector(".s-title")
+            : null;
+        beginEditSessionTitle(edit.getAttribute("data-edit"), editTitle);
+        return;
+      }
       var del = e.target.closest ? e.target.closest("[data-del]") : null;
       if (del) {
         e.stopPropagation();
@@ -2546,8 +3054,21 @@
       var item = e.target.closest ? e.target.closest("[data-id]") : null;
       if (item) selectSession(item.getAttribute("data-id"));
     });
+    els.sessionList.addEventListener("dblclick", function (e) {
+      var titleEl = e.target.closest ? e.target.closest(".s-title") : null;
+      if (!titleEl) return;
+      var item = titleEl.closest("[data-id]");
+      if (!item) return;
+      beginEditSessionTitle(item.getAttribute("data-id"), titleEl);
+    });
     els.toggle.addEventListener("click", function () {
       els.sidebar.classList.toggle("open");
+    });
+    els.messages.addEventListener("click", function (e) {
+      var avatar = e.target.closest
+        ? e.target.closest(".row.assistant .avatar")
+        : null;
+      if (avatar) showNavLoading("/agent");
     });
     els.modelBtn.addEventListener("click", function (e) {
       e.stopPropagation();
@@ -2620,6 +3141,24 @@
         draft.custom = t.value;
       });
     }
+    var ppanel = document.getElementById("permission-panel");
+    if (ppanel) {
+      ppanel.addEventListener("click", function (e) {
+        var act = e.target.closest ? e.target.closest("[data-paction]") : null;
+        if (!act) return;
+        var card = e.target.closest("[data-pid]");
+        if (!card) return;
+        replyPermission(card.getAttribute("data-pid"), act.getAttribute("data-paction"));
+      });
+    }
+    if (els.agentDetail) {
+      els.agentDetail.addEventListener("click", function (e) {
+        if (e.target === els.agentDetail) closeAgentDetail();
+      });
+    }
+    if (els.agentDetailClose) {
+      els.agentDetailClose.addEventListener("click", closeAgentDetail);
+    }
     document.addEventListener("click", function (e) {
       if (!els.modelMenu.hidden) closeModelMenu();
       // 移动端：会话列表展开时，点击列表外部任意区域自动收起
@@ -2633,6 +3172,9 @@
     });
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && !els.modelMenu.hidden) closeModelMenu();
+      if (e.key === "Escape" && els.agentDetail && !els.agentDetail.hidden) {
+        closeAgentDetail();
+      }
       if (e.key === "Escape" && els.sidebar.classList.contains("open")) {
         els.sidebar.classList.remove("open");
       }
@@ -2644,6 +3186,7 @@
   loadProviders();
   loadAutoCompact();
   loadQuestions();
+  loadPermissions();
   autoGrow();
   loadSessions();
   loadSessionStatus();
@@ -2651,4 +3194,16 @@
   setInterval(function () {
     if (!document.hidden) loadSessionStatus();
   }, 12000);
+  // Poll pending permissions frequently: unanswered requests leave tool calls
+  // stuck, and SSE events for them are not reliable across all opencode builds.
+  setInterval(function () {
+    if (!document.hidden) loadPermissions();
+  }, 2500);
+  // Keep the open execution detail dialog ticking (elapsed times) even when no
+  // new event arrives during a long-running tool call.
+  setInterval(function () {
+    if (!document.hidden && els.agentDetail && !els.agentDetail.hidden) {
+      renderAgentDetail();
+    }
+  }, 1000);
 })();

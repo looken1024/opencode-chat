@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>知识库 · OpenCode Chat</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/style.css?v=20261210a" />
+    <script src="/no-swipe.js?v=20261210a"></script>
+    <script src="/theme-sync.js?v=20261212a"></script>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('oc-theme');
+          if (!t) t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', t);
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="settings">
+    <header class="topbar">
+      <a class="back-btn" href="/" title="返回聊天" onclick="location.replace('/');return false;">← 返回聊天</a>
+      <a class="brand" href="/" onclick="location.replace('/');return false;">opencode<span>chat</span></a>
+      <div class="topbar-title">知识库</div>
+      <div class="spacer"></div>
+      <button class="link-btn" id="logout">退出登录</button>
+    </header>
+
+    <div class="wrap">
+      <div class="page-head">
+        <h1>知识库</h1>
+        <p>集中存放订阅链接、账号、常用片段等条目；带 🔒 的为私密条目。</p>
+      </div>
+
+      <div class="notice" id="notice"></div>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>条目</h2>
+          <span class="sub">新增、编辑或删除条目</span>
+          <div class="spacer"></div>
+          <button class="btn primary" id="kb-add">+ 新建条目</button>
+        </div>
+        <div class="card-body">
+          <div class="kb-list" id="kb-list">
+            <div class="empty">加载中…</div>
+          </div>
+          <div class="kb-form" id="kb-form" hidden>
+            <div class="form-grid">
+              <div class="field">
+                <label for="kb-title">标题 <span style="color:#e5484d">*</span></label>
+                <input type="text" id="kb-title" placeholder="如 代理订阅链接" />
+              </div>
+              <div class="field">
+                <label for="kb-type">类型</label>
+                <input type="text" id="kb-type" list="kb-type-list" placeholder="note" />
+                <datalist id="kb-type-list">
+                  <option value="proxy-subscription">
+                  <option value="account">
+                  <option value="link">
+                  <option value="snippet">
+                  <option value="note">
+                </datalist>
+              </div>
+              <div class="field full">
+                <label for="kb-tags">标签（逗号分隔）</label>
+                <input type="text" id="kb-tags" placeholder="proxy,subscription" />
+              </div>
+              <div class="field full">
+                <label for="kb-body">内容</label>
+                <textarea id="kb-body" rows="4" placeholder="链接、账号、说明等…"></textarea>
+              </div>
+              <div class="field full">
+                <label style="display:flex;align-items:center;gap:8px">
+                  <input type="checkbox" id="kb-private" style="width:auto" />
+                  私密条目（含密钥/订阅/密码，注意不要外泄）
+                </label>
+              </div>
+            </div>
+            <div class="actions" style="margin-top:12px">
+              <button class="btn primary" id="kb-save">保存条目</button>
+              <button class="btn" id="kb-cancel">取消</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      (function () {
+        var $ = function (id) { return document.getElementById(id); };
+        var state = { editingKbId: null, kbEntries: [] };
+
+        function esc(s) {
+          return String(s == null ? "" : s)
+            .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+        }
+
+        function notify(msg, isErr) {
+          var el = $("notice");
+          el.textContent = msg;
+          el.className = "notice " + (isErr ? "err" : "ok");
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          setTimeout(function () { el.className = "notice"; }, 5000);
+        }
+
+        function api(path, method, body) {
+          var opts = { method: method || "GET", headers: {} };
+          if (body !== undefined) {
+            opts.headers["Content-Type"] = "application/json";
+            opts.body = JSON.stringify(body);
+          }
+          return fetch(path, opts).then(function (res) {
+            if (res.status === 401) {
+              location.replace("/login");
+              throw new Error("未登录");
+            }
+            return res.json().catch(function () { return {}; }).then(function (d) {
+              if (!res.ok) throw new Error(d.error || d.message || "请求失败");
+              return d;
+            });
+          });
+        }
+
+        function renderKnowledge(entries) {
+          state.kbEntries = entries || [];
+          var box = $("kb-list");
+          if (!entries || !entries.length) {
+            box.innerHTML = '<div class="empty">还没有条目，点右上角「+ 新建条目」添加。</div>';
+            return;
+          }
+          var html = "";
+          entries.forEach(function (e) {
+            var lock = e.private ? '<span class="badge" title="私密">🔒 私密</span>' : "";
+            var tags = e.tags
+              ? e.tags.split(",").map(function (t) {
+                  t = t.trim();
+                  return t ? '<span class="tag">' + esc(t) + "</span>" : "";
+                }).join(" ")
+              : "";
+            html +=
+              '<div class="kb-item" data-id="' + esc(e.id) + '">' +
+                '<div class="kb-item-head">' +
+                  '<div class="kb-item-title">' + esc(e.title) + '</div>' +
+                  '<span class="badge">' + esc(e.type || "note") + '</span>' + lock + tags +
+                  '<div class="spacer"></div>' +
+                  '<button class="btn kb-edit" data-id="' + esc(e.id) + '">编辑</button>' +
+                  '<button class="btn danger kb-del" data-id="' + esc(e.id) + '">删除</button>' +
+                '</div>' +
+                (e.body
+                  ? '<pre class="kb-body">' + esc(e.body) + '</pre>'
+                  : "") +
+                '<div class="kb-meta">' + esc(e.id) + (e.created ? " · " + esc(e.created) : "") + '</div>' +
+              '</div>';
+          });
+          box.innerHTML = html;
+        }
+
+        function loadKnowledge() {
+          return api("/api/knowledge")
+            .then(function (d) { renderKnowledge(d.entries || []); })
+            .catch(function (e) {
+              $("kb-list").innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+            });
+        }
+
+        function resetKbForm() {
+          state.editingKbId = null;
+          $("kb-title").value = "";
+          $("kb-type").value = "";
+          $("kb-tags").value = "";
+          $("kb-body").value = "";
+          $("kb-private").checked = false;
+          $("kb-form").hidden = true;
+          $("kb-save").textContent = "保存条目";
+        }
+
+        function editKnowledge(id) {
+          var entry = null;
+          for (var i = 0; i < state.kbEntries.length; i++) {
+            if (state.kbEntries[i].id === id) { entry = state.kbEntries[i]; break; }
+          }
+          if (!entry) return;
+          state.editingKbId = entry.id;
+          $("kb-form").hidden = false;
+          $("kb-title").value = entry.title || "";
+          $("kb-type").value = entry.type || "";
+          $("kb-tags").value = entry.tags || "";
+          $("kb-body").value = entry.body || "";
+          $("kb-private").checked = !!entry.private;
+          $("kb-save").textContent = "保存修改";
+          $("kb-title").focus();
+        }
+
+        $("kb-add").addEventListener("click", function () {
+          resetKbForm();
+          $("kb-form").hidden = false;
+          $("kb-title").focus();
+        });
+
+        $("kb-cancel").addEventListener("click", resetKbForm);
+
+        $("kb-save").addEventListener("click", function () {
+          var title = $("kb-title").value.trim();
+          if (!title) { notify("请填写标题", true); return; }
+          var btn = $("kb-save");
+          btn.disabled = true;
+          var payload = {
+            title: title,
+            type: $("kb-type").value.trim() || "note",
+            tags: $("kb-tags").value.trim(),
+            body: $("kb-body").value,
+            private: $("kb-private").checked
+          };
+          var editing = state.editingKbId;
+          var request = editing
+            ? api("/api/knowledge/" + encodeURIComponent(editing), "POST", payload)
+            : api("/api/knowledge", "POST", payload);
+          request
+            .then(function () {
+              notify(editing ? "条目已更新" : "条目已保存");
+              resetKbForm();
+              return loadKnowledge();
+            })
+            .catch(function (e) { notify("保存失败：" + e.message, true); })
+            .then(function () { btn.disabled = false; });
+        });
+
+        $("kb-list").addEventListener("click", function (ev) {
+          var t = ev.target;
+          if (!t || !t.classList) return;
+          var id = t.getAttribute("data-id");
+          if (t.classList.contains("kb-edit")) {
+            if (id) editKnowledge(id);
+            return;
+          }
+          if (!t.classList.contains("kb-del")) return;
+          if (!id) return;
+          if (!window.confirm("确定删除该条目？")) return;
+          api("/api/knowledge/" + encodeURIComponent(id), "DELETE")
+            .then(function () { notify("已删除"); return loadKnowledge(); })
+            .catch(function (e) { notify("删除失败：" + e.message, true); });
+        });
+
+        $("logout").addEventListener("click", function () {
+          fetch("/api/logout", { method: "POST" })
+            .then(function () { location.replace("/login"); })
+            .catch(function () { location.replace("/login"); });
+        });
+
+        loadKnowledge();
+      })();
+    </script>
+  </body>
+</html>

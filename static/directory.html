@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>目录 · OpenCode Chat</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/style.css?v=20261210d" />
+    <script src="/no-swipe.js?v=20261210d"></script>
+    <script src="/theme-sync.js?v=20261212a"></script>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('oc-theme');
+          if (!t) t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', t);
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="settings dir-page">
+    <header class="topbar">
+      <a class="back-btn" href="/" title="返回聊天" onclick="location.replace('/');return false;">← 返回聊天</a>
+      <a class="brand" href="/" onclick="location.replace('/');return false;">opencode<span>chat</span></a>
+      <div class="topbar-title">目录</div>
+      <div class="spacer"></div>
+      <button class="link-btn" id="logout">退出登录</button>
+    </header>
+
+    <div class="dir-body" id="dir-body">
+      <aside class="dir-tree">
+        <div class="dir-tree-head">
+          <span>目录结构</span>
+          <button class="btn mini" id="dir-up" title="返回上级">↑ 上级</button>
+        </div>
+        <div class="dir-path" id="dir-path">/home</div>
+        <div class="dir-list" id="dir-list"><div class="empty">加载中…</div></div>
+      </aside>
+      <button class="dir-expand" id="dir-expand" title="展开目录" aria-label="展开目录">›</button>
+      <main class="dir-view">
+        <div class="dir-view-head" id="dir-view-head">选择一个文件查看内容</div>
+        <pre class="dir-content" id="dir-content"></pre>
+      </main>
+    </div>
+
+    <script>
+      var $ = function (id) { return document.getElementById(id); };
+      var esc = function (s) {
+        return (s || '').replace(/[&<>"']/g, function (c) {
+          return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+      };
+      var api = function (u) {
+        return fetch(u).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (j) {
+            if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+            return j;
+          });
+        });
+      };
+      var current = '/home';
+      var selected = null;
+
+      function setCollapsed(on) {
+        $('dir-body').classList.toggle('collapsed', !!on);
+      }
+
+      function formatSize(n) {
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+        return (n / 1024 / 1024).toFixed(1) + ' MB';
+      }
+
+      var COMMON_KW = 'abstract as assert async await break case catch class const constructor continue debugger default '
+        + 'defer delete do elif else enum export extends false finally fn for from function get global goto if impl '
+        + 'implements import in instanceof interface is lambda let loop match mod module move mut new nil none nonlocal '
+        + 'not null of or package pass priv private protected pub public raise readonly ref return self set static '
+        + 'struct super switch synchronized template this throw throws trait true try type typeof union unless until '
+        + 'unsafe use var virtual void volatile where while with yield def end then do done elif fi esac select '
+        + 'int float double char string bool boolean byte long short unsigned signed size_t String List Dict Map '
+        + 'Array Object True False None NULL defclass';
+
+      var LANG = {
+        js:    { line: '//', block: ['/*', '*/'] },
+        ts:    { line: '//', block: ['/*', '*/'] },
+        jsx:   { line: '//', block: ['/*', '*/'] },
+        tsx:   { line: '//', block: ['/*', '*/'] },
+        java:  { line: '//', block: ['/*', '*/'] },
+        go:    { line: '//', block: ['/*', '*/'] },
+        c:     { line: '//', block: ['/*', '*/'] },
+        h:     { line: '//', block: ['/*', '*/'] },
+        cpp:   { line: '//', block: ['/*', '*/'] },
+        cc:    { line: '//', block: ['/*', '*/'] },
+        cs:    { line: '//', block: ['/*', '*/'] },
+        php:   { line: '//', block: ['/*', '*/'] },
+        swift: { line: '//', block: ['/*', '*/'] },
+        kt:    { line: '//', block: ['/*', '*/'] },
+        kts:   { line: '//', block: ['/*', '*/'] },
+        rs:    { line: '//', block: ['/*', '*/'] },
+        css:   { line: '//', block: ['/*', '*/'] },
+        scss:  { line: '//', block: ['/*', '*/'] },
+        less:  { line: '//', block: ['/*', '*/'] },
+        py:    { line: '#', block: ['"""', '"""'] },
+        rb:    { line: '#' },
+        sh:    { line: '#' },
+        bash:  { line: '#' },
+        zsh:   { line: '#' },
+        yaml:  { line: '#' },
+        yml:   { line: '#' },
+        toml:  { line: '#' },
+        ini:   { line: '#', semi: true },
+        conf:  { line: '#' },
+        pl:    { line: '#' },
+        sql:   { line: '--', block: ['/*', '*/'] },
+        lua:   { line: '--', block: ['--[[', ']]'] },
+        html:  { block: ['<!--', '-->'] },
+        xml:   { block: ['<!--', '-->'] },
+        svg:   { block: ['<!--', '-->'] },
+        vue:   { block: ['<!--', '-->'], line: '//' },
+        vim:   { line: '"' },
+        json:  { kw: 'true false null' }
+      };
+
+      function reEsc(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+      function highlightCode(text, name) {
+        var ext = (name.split('.').pop() || '').toLowerCase();
+        var conf = LANG[ext] || { line: '//', block: ['/*', '*/'] };
+        var parts = [];
+        if (conf.block) {
+          parts.push(reEsc(conf.block[0]) + '[\\s\\S]*?' + reEsc(conf.block[1]));
+        }
+        if (conf.line) {
+          parts.push(reEsc(conf.line) + '[^\\n]*');
+        }
+        if (conf.semi) {
+          parts.push(';[^\\[\\n]*');
+        }
+        parts.push('"(?:\\\\.|[^"\\\\])*"');
+        parts.push("'(?:\\\\.|[^'\\\\])*'");
+        parts.push('`(?:\\\\.|[^`\\\\])*`');
+        parts.push('\\b\\d+(?:\\.\\d+)?\\b');
+        var kw = (conf.kw || COMMON_KW).trim().split(/\\s+/).join('|');
+        parts.push('\\b(?:' + kw + ')\\b');
+        var re = new RegExp('(' + parts.join(')|(') + ')', 'g');
+        var out = '', last = 0, m;
+        var blockIdx = 1;
+        var lineIdx = conf.block ? 2 : 1;
+        var semiIdx = conf.semi ? lineIdx + 1 : -1;
+        var strIdx = (semiIdx >= 0 ? semiIdx + 1 : lineIdx + 1);
+        var numIdx = strIdx + 3;
+        var kwIdx = numIdx + 1;
+        while ((m = re.exec(text)) !== null) {
+          out += esc(text.slice(last, m.index));
+          var cls = m[blockIdx] || m[lineIdx] ? 'syn-comment'
+            : (semiIdx >= 0 && m[semiIdx]) ? 'syn-comment'
+            : (m[strIdx] || m[strIdx + 1] || m[strIdx + 2]) ? 'syn-string'
+            : m[numIdx] ? 'syn-number'
+            : 'syn-keyword';
+          out += '<span class="' + cls + '">' + esc(m[0]) + '</span>';
+          last = m.index + m[0].length;
+        }
+        out += esc(text.slice(last));
+        return out;
+      }
+
+      function loadDir(path) {
+        current = path || '/home';
+        selected = null;
+        $('dir-path').textContent = current;
+        $('dir-view-head').textContent = '';
+        $('dir-view-head').style.display = 'none';
+        $('dir-content').classList.remove('is-image');
+        $('dir-content').textContent = '';
+        $('dir-up').disabled = current === '/home';
+        $('dir-list').innerHTML = '<div class="empty">加载中…</div>';
+        api('/api/directory/list?path=' + encodeURIComponent(current)).then(function (data) {
+          var html = '';
+          (data.items || []).forEach(function (it) {
+            var icon = it.type === 'dir' ? '📁' : '📄';
+            var meta = it.type === 'dir' ? '' : ' · ' + formatSize(it.size);
+            html += '<div class="dir-item' + (it.type === 'dir' ? ' is-dir' : '') + '" data-path="' + esc(it.path) + '" data-type="' + it.type + '" title="' + esc(it.path) + '">'
+              + '<span class="dir-icon">' + icon + '</span><span class="dir-name">' + esc(it.name) + '</span><span class="dir-meta">' + meta + '</span></div>';
+          });
+          $('dir-list').innerHTML = html || '<div class="empty">空目录</div>';
+          Array.prototype.forEach.call(document.querySelectorAll('.dir-item'), function (el) {
+            el.addEventListener('click', function () {
+              if (el.dataset.type === 'dir') {
+                loadDir(el.dataset.path);
+              } else {
+                loadFile(el.dataset.path);
+                setCollapsed(true);
+              }
+            });
+          });
+        }).catch(function (e) {
+          $('dir-list').innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+        });
+      }
+
+      function loadFile(path) {
+        selected = path;
+        $('dir-view-head').textContent = path;
+        $('dir-view-head').style.display = '';
+        $('dir-content').textContent = '读取中…';
+        Array.prototype.forEach.call(document.querySelectorAll('.dir-item'), function (el) {
+          el.classList.toggle('selected', el.dataset.path === path);
+        });
+        api('/api/directory/read?path=' + encodeURIComponent(path)).then(function (data) {
+          if (data.image) {
+            $('dir-content').classList.add('is-image');
+            $('dir-content').innerHTML = '<img class="dir-image" alt="' + esc(data.name || '') + '" src="/api/directory/image?path=' + encodeURIComponent(path) + '">';
+            return;
+          }
+          $('dir-content').classList.remove('is-image');
+          if (data.binary) {
+            $('dir-content').textContent = '二进制文件，不显示内容。\n\n' + (data.name || '');
+            return;
+          }
+          $('dir-content').innerHTML = highlightCode(data.text || '', data.name || path)
+            + (data.truncated ? '\n\n…（内容过长，仅显示前 2 MB）' : '');
+        }).catch(function (e) {
+          $('dir-content').classList.remove('is-image');
+          $('dir-content').textContent = '读取失败：' + e.message;
+        });
+      }
+
+      $('dir-expand').addEventListener('click', function () {
+        setCollapsed(false);
+      });
+      $('dir-up').addEventListener('click', function () {
+        api('/api/directory/list?path=' + encodeURIComponent(current)).then(function (data) {
+          if (data.parent) loadDir(data.parent);
+        });
+      });
+      $('logout').addEventListener('click', function () {
+        fetch('/api/logout', { method: 'POST' }).then(function () { location.replace('/login'); });
+      });
+      loadDir('/home');
+    </script>
+  </body>
+</html>

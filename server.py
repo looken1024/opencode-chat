@@ -11,6 +11,7 @@ Only Python 3.6+ standard library is required.
 """
 
 import base64
+import datetime
 import gzip
 import hmac
 import json
@@ -58,6 +59,11 @@ WEB_PORT = int(os.environ.get("WEB_PORT", "8080"))
 LOGIN_USER = os.environ.get("LOGIN_USER", "admin")
 LOGIN_PASS = os.environ.get("LOGIN_PASS", "admin")
 AUTH_COOKIE = "oc_chat_session"
+TASKS_FILE = os.environ.get(
+    "SCHEDULED_TASKS_FILE", os.path.join(BASE_DIR, "scheduled_tasks.json")
+)
+_TASK_LOCK = threading.Lock()
+_TASK_WAKE = threading.Event()
 LOGIN_TOKENS_FILE = os.environ.get(
     "WEB_LOGIN_TOKENS_FILE", os.path.join(BASE_DIR, ".web-login-tokens.json")
 )
@@ -86,6 +92,11 @@ AUTO_KB_ENABLED = os.environ.get("AUTO_KB", "1").lower() not in (
     "no",
 )
 KB_EXTRACT_MODEL = os.environ.get("KB_EXTRACT_MODEL", "deepseek-flash")
+
+# Scheduled tasks: a run is submitted asynchronously, then settled by polling
+# the session. A run that never settles is failed after this deadline.
+TASK_RUN_TIMEOUT_MS = int(os.environ.get("TASK_RUN_TIMEOUT_MS", "1800000"))
+TASK_CHECK_DELAY_MS = int(os.environ.get("TASK_CHECK_DELAY_MS", "3000"))
 
 
 class PayloadTooLarge(Exception):
@@ -124,8 +135,11 @@ SESSION_RE = re.compile(r"^/api/sessions/([^/]+)$")
 MESSAGE_RE = re.compile(r"^/api/sessions/([^/]+)/message$")
 ABORT_RE = re.compile(r"^/api/sessions/([^/]+)/abort$")
 MESSAGES_RE = re.compile(r"^/api/sessions/([^/]+)/messages$")
+TASK_RE = re.compile(r"^/api/scheduled-tasks/([^/]+)$")
+SKILL_RE = re.compile(r"^/api/skills/([^/]+)$")
 QUESTION_REPLY_RE = re.compile(r"^/api/questions/([^/]+)/reply$")
 QUESTION_REJECT_RE = re.compile(r"^/api/questions/([^/]+)/reject$")
+PERMISSION_REPLY_RE = re.compile(r"^/api/permissions/([^/]+)/reply$")
 KNOWLEDGE_RE = re.compile(r"^/api/knowledge/([^/]+)$")
 
 PROVIDER_TTL = float(os.environ.get("PROVIDER_CACHE_TTL", "60"))
@@ -291,6 +305,8 @@ def _load_opencode_config():
 def _save_opencode_config(config):
     if not isinstance(config, dict):
         raise ValueError("config must be an object")
+    # opencode 1.x (V1) 不接受 V2 风格的 permissions 键，写入前统一剥离
+    config.pop("permissions", None)
     backup = OPENCODE_CONFIG + ".bak." + time.strftime("%Y%m%d%H%M%S")
     try:
         shutil.copy2(OPENCODE_CONFIG, backup)
@@ -303,6 +319,174 @@ def _save_opencode_config(config):
     os.replace(tmp, OPENCODE_CONFIG)
     _PROVIDER_CACHE["time"] = 0.0
     return backup
+
+
+def _skill_source_dirs():
+    home = os.path.expanduser("~")
+    cwd = os.getcwd()
+    candidates = [
+        os.path.join(home, ".config", "opencode", "skills"),
+        os.path.join(home, ".claude", "skills"),
+        os.path.join(home, ".agents", "skills"),
+    ]
+    d = cwd
+    for _ in range(8):
+        candidates.extend([
+            os.path.join(d, ".opencode", "skills"),
+            os.path.join(d, ".claude", "skills"),
+            os.path.join(d, ".agents", "skills"),
+        ])
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    try:
+        cfg = _load_opencode_config()
+        for entry in cfg.get("skills") or []:
+            if not isinstance(entry, str) or re.match(r"^https?://", entry):
+                continue
+            if entry.startswith("~"):
+                candidates.append(os.path.expanduser(entry))
+            elif os.path.isabs(entry):
+                candidates.append(entry)
+            else:
+                candidates.append(os.path.join(cwd, entry))
+    except Exception:
+        pass
+    out, seen = [], set()
+    for path in candidates:
+        path = os.path.normpath(path)
+        if path in seen or not os.path.isdir(path):
+            continue
+        seen.add(path)
+        out.append(path)
+    return out
+
+
+def _parse_skill_meta(path):
+    meta = {"name": "", "description": "", "auto_invoke": True}
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            lines = fh.read().splitlines()[:120]
+    except OSError:
+        return meta
+    inside = False
+    for line in lines:
+        if line.strip() == "---":
+            if not inside:
+                inside = True
+                continue
+            break
+        if not inside:
+            continue
+        stripped = line.strip()
+        m = re.match(r"^name:\s*(.+)$", stripped)
+        if m:
+            meta["name"] = m.group(1).strip().strip("\"'")
+            continue
+        m = re.match(r"^description:\s*(.+)$", stripped)
+        if m:
+            meta["description"] = m.group(1).strip().strip("\"'")
+            continue
+        if re.search(r"opencode/autoinvoke:\s*false", stripped):
+            meta["auto_invoke"] = False
+        if re.search(r"disable-model-invocation:\s*true", stripped):
+            meta["auto_invoke"] = False
+    return meta
+
+
+def _scan_skills():
+    found = {}
+    for source in _skill_source_dirs():
+        try:
+            names = os.listdir(source)
+        except OSError:
+            continue
+        for name in names:
+            if name.startswith(".") or name == "node_modules":
+                continue
+            full = os.path.join(source, name)
+            if os.path.isfile(full) and name.lower().endswith(".md"):
+                sid = name[:-3]
+                meta = _parse_skill_meta(full)
+                found[sid] = {
+                    "id": sid,
+                    "name": meta["name"] or sid,
+                    "description": meta["description"],
+                    "path": full,
+                    "source": source,
+                    "auto_invoke": meta["auto_invoke"],
+                }
+            elif os.path.isdir(full):
+                skill_file = os.path.join(full, "SKILL.md")
+                if os.path.isfile(skill_file):
+                    meta = _parse_skill_meta(skill_file)
+                    found[name] = {
+                        "id": name,
+                        "name": meta["name"] or name,
+                        "description": meta["description"],
+                        "path": skill_file,
+                        "source": source,
+                        "auto_invoke": meta["auto_invoke"],
+                    }
+    return sorted(found.values(), key=lambda x: (x["id"] or "").lower())
+
+
+SKILL_RULES_FILE = os.path.join(BASE_DIR, "skill_permissions.json")
+
+
+def _skill_rules():
+    data = _read_json_file(SKILL_RULES_FILE, None)
+    if isinstance(data, list):
+        return data
+    config = _load_opencode_config()
+    rules = config.get("permissions")
+    return rules if isinstance(rules, list) else []
+
+
+def _save_skill_rules(rules):
+    tmp = SKILL_RULES_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(rules, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, SKILL_RULES_FILE)
+    return list(rules)
+
+
+def _skill_enabled(skill_id, config):
+    enabled = True
+    for rule in _skill_rules():
+        if not isinstance(rule, dict):
+            continue
+        if str(rule.get("action") or "") != "skill":
+            continue
+        resource = str(rule.get("resource") or "")
+        match = resource == "*" or resource == skill_id
+        if resource.endswith("*") and not match:
+            match = skill_id.startswith(resource[:-1])
+        if not match:
+            continue
+        effect = str(rule.get("effect") or "")
+        if effect in ("allow", "ask", "deny"):
+            enabled = effect != "deny"
+    return enabled
+
+
+def _set_skill_enabled(skill_id, enabled):
+    rules = _skill_rules()
+    kept = []
+    for rule in rules:
+        if not isinstance(rule, dict):
+            kept.append(rule)
+            continue
+        if (str(rule.get("action") or "") == "skill" and
+                str(rule.get("resource") or "") == skill_id and
+                str(rule.get("effect") or "") in ("allow", "ask", "deny")):
+            continue
+        kept.append(rule)
+    if not enabled:
+        kept.append({"action": "skill", "resource": skill_id, "effect": "deny"})
+    _save_skill_rules(kept)
+    return None
 
 
 def _mcp_registered(cfg):
@@ -766,6 +950,16 @@ def _opencode_instance():
     return value
 
 
+def _systemd_manages(unit):
+    try:
+        out = subprocess.check_output(
+            ["systemctl", "is-enabled", unit], stderr=subprocess.DEVNULL
+        )
+        return out.strip() in (b"enabled", b"static", b"enabled-runtime")
+    except Exception:
+        return False
+
+
 def _restart_opencode():
     pid, parts = _find_opencode_pid()
     if not pid:
@@ -782,17 +976,18 @@ def _restart_opencode():
         if not os.path.exists("/proc/%d" % pid):
             break
         time.sleep(0.2)
-    try:
-        with open(os.devnull, "wb") as devnull:
-            subprocess.Popen(
-                parts,
-                cwd=cwd,
-                stdout=devnull,
-                stderr=devnull,
-                start_new_session=True,
-            )
-    except Exception as exc:
-        return False, "启动失败: %s" % exc
+    if not _systemd_manages("opencode-server"):
+        try:
+            with open(os.devnull, "wb") as devnull:
+                subprocess.Popen(
+                    parts,
+                    cwd=cwd,
+                    stdout=devnull,
+                    stderr=devnull,
+                    start_new_session=True,
+                )
+        except Exception as exc:
+            return False, "启动失败: %s" % exc
     for _ in range(40):
         status, raw = oc_request("GET", "/global/health", timeout=2)
         if status == 200 and b"healthy" in raw:
@@ -852,6 +1047,276 @@ def oc_request(method, path, body=None, timeout=120):
     except Exception as exc:  # connection refused, timeout, ...
         payload = json.dumps({"error": str(exc)}).encode("utf-8")
         return 502, payload
+
+
+def _load_tasks():
+    try:
+        with open(TASKS_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _save_tasks(tasks):
+    tmp = TASKS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(tasks, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, TASKS_FILE)
+    os.chmod(TASKS_FILE, 0o600)
+
+
+def _parse_hhmm(value):
+    try:
+        hh, mm = str(value or "09:00").split(":")
+        return min(23, max(0, int(hh))), min(59, max(0, int(mm)))
+    except Exception:
+        return 9, 0
+
+
+def _task_next_run(task, now_ms=None):
+    now = now_ms if now_ms is not None else int(time.time() * 1000)
+    schedule = task.get("schedule") or {}
+    kind = schedule.get("kind") or "interval"
+    if kind == "daily":
+        hh, mm = _parse_hhmm(schedule.get("time"))
+        dt = datetime.datetime.now().replace(
+            hour=hh, minute=mm, second=0, microsecond=0
+        )
+        ts = int(dt.timestamp() * 1000)
+        return ts if ts > now else ts + 86400000
+    if kind == "weekly":
+        hh, mm = _parse_hhmm(schedule.get("time"))
+        target = int(schedule.get("weekday") or 1) % 7
+        dt = datetime.datetime.now().replace(
+            hour=hh, minute=mm, second=0, microsecond=0
+        )
+        dt += datetime.timedelta(days=(target - dt.weekday()) % 7)
+        ts = int(dt.timestamp() * 1000)
+        return ts if ts > now else ts + 7 * 86400000
+    minutes = max(1, int(schedule.get("minutes") or 60))
+    return now + minutes * 60000
+
+
+def _run_task(task):
+    sid = str(task.get("sessionID") or "")
+    if sid:
+        status, _raw = oc_request(
+            "GET", "/session/" + quote(sid, safe=""), timeout=10
+        )
+        if status != 200:
+            sid = ""
+    if not sid:
+        last_error = ""
+        for attempt in range(3):
+            status, raw = oc_request(
+                "POST",
+                "/session",
+                {"title": str(task.get("name") or "定时任务")[:80]},
+                timeout=30,
+            )
+            if status == 200 and raw:
+                try:
+                    sid = json.loads(raw.decode("utf-8")).get("id")
+                except Exception:
+                    sid = None
+                if sid:
+                    break
+                last_error = "响应缺少 session id"
+            else:
+                last_error = "HTTP %s: %s" % (
+                    status, raw.decode("utf-8", "replace")[:200]
+                )
+            if attempt < 2:
+                time.sleep(3)
+        if not sid:
+            raise RuntimeError("无法创建会话（" + (last_error or "无响应") + "）")
+        task["sessionID"] = sid
+    body = {"parts": [{"type": "text", "text": str(task.get("prompt") or "")}]}
+    status, raw = oc_request(
+        "POST", "/session/" + quote(sid, safe="") + "/prompt_async",
+        body, timeout=30,
+    )
+    if status >= 400:
+        raise RuntimeError("下发指令失败：HTTP %s %s" % (
+            status, raw.decode("utf-8", "replace")[:300]
+        ))
+    return sid
+
+
+def _task_status(task):
+    status = task.get("status")
+    if status in ("running", "succeeded", "failed"):
+        return status
+    return "failed" if task.get("lastError") else "idle"
+
+
+def _start_task(task, now=None):
+    now = now if now is not None else int(time.time() * 1000)
+    _run_task(task)
+    task["status"] = "running"
+    task["startedAt"] = now
+    task["finishedAt"] = None
+    task["lastResult"] = ""
+    task["lastError"] = ""
+    task["lastRun"] = now
+    task["nextRun"] = _task_next_run(task, now)
+
+
+def _task_result_text(message):
+    return "\n\n".join(
+        str(p.get("text") or "")
+        for p in (message.get("parts") or [])
+        if isinstance(p, dict) and p.get("type") == "text" and p.get("text")
+    ).strip()
+
+
+def _task_outcome(task):
+    """Return (done, result, error) for a task that is currently running."""
+    sid = str(task.get("sessionID") or "")
+    if not sid:
+        return True, "", "会话不存在"
+    status, raw = oc_request("GET", "/session/status", timeout=10)
+    if status == 200 and raw:
+        try:
+            states = json.loads(raw.decode("utf-8"))
+            state = states.get(sid) if isinstance(states, dict) else None
+            if isinstance(state, dict) and state.get("type") in ("busy", "retry"):
+                return False, "", ""
+        except Exception:
+            pass
+    status, raw = oc_request(
+        "GET", "/session/" + quote(sid, safe="") + "/message", timeout=15
+    )
+    if status != 200 or not raw:
+        return False, "", ""
+    try:
+        messages = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return False, "", ""
+    if not isinstance(messages, list):
+        return False, "", ""
+    started = int(task.get("startedAt") or 0)
+    final = None
+    error = ""
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        info = msg.get("info") or {}
+        if info.get("role") != "assistant":
+            continue
+        completed = int((info.get("time") or {}).get("completed") or 0)
+        if completed <= started:
+            continue
+        if info.get("error"):
+            error = str(info["error"])[:300]
+        if info.get("finish") == "stop":
+            final = msg
+    if final is not None:
+        return True, _task_result_text(final), ""
+    if error:
+        return True, "", error
+    return False, "", ""
+
+
+def _record_history(task, at_ms, error="", result=""):
+    history = task.get("history")
+    if not isinstance(history, list):
+        history = []
+    history.insert(
+        0,
+        {
+            "at": at_ms,
+            "ok": not error,
+            "error": str(error)[:300],
+            "result": str(result)[:2000],
+            "sessionID": str(task.get("sessionID") or ""),
+        },
+    )
+    task["history"] = history[:50]
+
+
+def _auto_approve_task_permissions(tasks):
+    sessions = set()
+    for task in tasks:
+        if (
+            task.get("enabled")
+            and task.get("autoApprove", True)
+            and task.get("sessionID")
+        ):
+            sessions.add(task["sessionID"])
+    if not sessions:
+        return
+    status, raw = oc_request("GET", "/permission", timeout=10)
+    if status != 200 or not raw:
+        return
+    try:
+        pending = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return
+    if not isinstance(pending, list):
+        return
+    for req in pending:
+        sid = req.get("sessionID") or (req.get("session") or {}).get("id")
+        pid = req.get("id")
+        if sid not in sessions or not pid:
+            continue
+        oc_request(
+            "POST",
+            "/permission/" + quote(str(pid), safe="") + "/reply",
+            {"reply": "always"},
+            timeout=30,
+        )
+
+
+def _scheduler_loop():
+    while True:
+        try:
+            now = int(time.time() * 1000)
+            with _TASK_LOCK:
+                tasks = _load_tasks()
+            _auto_approve_task_permissions(tasks)
+            dirty = False
+            for task in tasks:
+                if _task_status(task) == "running":
+                    started = int(task.get("startedAt") or 0)
+                    if now - started > TASK_RUN_TIMEOUT_MS:
+                        task["status"] = "failed"
+                        task["finishedAt"] = now
+                        task["lastError"] = "执行超时（超过 %d 分钟）" % (
+                            TASK_RUN_TIMEOUT_MS // 60000
+                        )
+                        _record_history(task, now, task["lastError"])
+                        dirty = True
+                    elif now - started >= TASK_CHECK_DELAY_MS:
+                        done, result, error = _task_outcome(task)
+                        if done:
+                            task["status"] = "failed" if error else "succeeded"
+                            task["finishedAt"] = now
+                            task["lastResult"] = result
+                            task["lastError"] = error
+                            _record_history(task, task["finishedAt"], error, result)
+                            dirty = True
+                    continue
+                if not task.get("enabled") or (task.get("nextRun") or 0) > now:
+                    continue
+                try:
+                    _start_task(task, now)
+                    dirty = True
+                except Exception as exc:
+                    task["status"] = "failed"
+                    task["finishedAt"] = now
+                    task["lastError"] = str(exc)[:300]
+                    _record_history(task, now, task["lastError"])
+                    task["nextRun"] = _task_next_run(task, now)
+                    dirty = True
+            if dirty:
+                with _TASK_LOCK:
+                    _save_tasks(tasks)
+        except Exception as exc:
+            print("scheduler error: %s" % exc, file=sys.stderr, flush=True)
+        _TASK_WAKE.wait(15)
+        _TASK_WAKE.clear()
 
 
 class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
@@ -938,6 +1403,145 @@ class Handler(BaseHTTPRequestHandler):
             200,
             json.dumps({"settings": saved}, ensure_ascii=False).encode("utf-8"),
         )
+
+    def _directory_resolve(self, raw):
+        root = "/home"
+        if not raw:
+            raw = root
+        path = os.path.realpath(os.path.abspath(raw))
+        if path != root and not path.startswith(root + os.sep):
+            return None
+        return path
+
+    def _handle_skills_list(self):
+        try:
+            config = _load_opencode_config()
+            items = _scan_skills()
+            for item in items:
+                item["enabled"] = item.get("auto_invoke", True) and _skill_enabled(item["id"], config)
+        except Exception as exc:
+            self._send_json(
+                500,
+                json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"),
+            )
+            return
+        self._send_json(
+            200,
+            json.dumps(
+                {"skills": items, "config_path": OPENCODE_CONFIG},
+                ensure_ascii=False,
+            ).encode("utf-8"),
+        )
+
+    def _handle_skill_update(self, skill_id):
+        body = self._read_json_body() or {}
+        if "enabled" not in body:
+            self._send_json(400, b'{"error":"enabled required"}')
+            return
+        try:
+            backup = _set_skill_enabled(skill_id, bool(body.get("enabled")))
+        except Exception as exc:
+            self._send_json(
+                400,
+                json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"),
+            )
+            return
+        self._send_json(
+            200,
+            json.dumps(
+                {"ok": True, "id": skill_id, "enabled": bool(body.get("enabled")), "backup": backup},
+                ensure_ascii=False,
+            ).encode("utf-8"),
+        )
+
+    def _handle_directory_list(self):
+        qs = parse_qs(urlparse(self.path).query)
+        raw = (qs.get("path") or ["/home"])[0]
+        path = self._directory_resolve(raw)
+        if not path:
+            self._send_json(403, json.dumps({"error": "仅允许访问 /home 下的目录"}, ensure_ascii=False).encode("utf-8"))
+            return
+        if not os.path.isdir(path):
+            self._send_json(400, json.dumps({"error": "不是目录"}, ensure_ascii=False).encode("utf-8"))
+            return
+        items = []
+        try:
+            for name in os.listdir(path):
+                full = os.path.join(path, name)
+                st = os.stat(full)
+                is_dir = os.path.isdir(full)
+                items.append({
+                    "name": name,
+                    "path": full,
+                    "type": "dir" if is_dir else "file",
+                    "size": st.st_size,
+                    "mtime": st.st_mtime,
+                })
+        except OSError as exc:
+            self._send_json(400, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
+            return
+        items.sort(key=lambda x: (x["type"] != "dir", x["name"].lower()))
+        payload = {"path": path, "parent": os.path.dirname(path) if path != "/home" else None, "items": items}
+        self._send_json(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+    def _handle_directory_read(self):
+        qs = parse_qs(urlparse(self.path).query)
+        raw = (qs.get("path") or [""])[0]
+        path = self._directory_resolve(raw)
+        if not path:
+            self._send_json(403, json.dumps({"error": "仅允许访问 /home 下的文件"}, ensure_ascii=False).encode("utf-8"))
+            return
+        if not os.path.isfile(path):
+            self._send_json(400, json.dumps({"error": "不是文件"}, ensure_ascii=False).encode("utf-8"))
+            return
+        name = os.path.basename(path)
+        mime, _ = mimetypes.guess_type(path)
+        if mime and mime.startswith("image/"):
+            self._send_json(200, json.dumps({"image": True, "name": name}, ensure_ascii=False).encode("utf-8"))
+            return
+        limit = 2 * 1024 * 1024
+        try:
+            with open(path, "rb") as fh:
+                head = fh.read(8192)
+                if not head or b"\x00" in head:
+                    self._send_json(200, json.dumps({"binary": True, "name": name},
+                                                    ensure_ascii=False).encode("utf-8"))
+                    return
+                data = head + fh.read(limit)
+        except OSError as exc:
+            self._send_json(400, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
+            return
+        truncated = len(data) >= limit
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            self._send_json(200, json.dumps({"binary": True, "name": os.path.basename(path)},
+                                            ensure_ascii=False).encode("utf-8"))
+            return
+        payload = {"name": os.path.basename(path), "text": text, "truncated": truncated}
+        self._send_json(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+    def _handle_directory_image(self):
+        qs = parse_qs(urlparse(self.path).query)
+        raw = (qs.get("path") or [""])[0]
+        path = self._directory_resolve(raw)
+        if not path:
+            self._send_json(403, json.dumps({"error": "仅允许访问 /home 下的文件"}, ensure_ascii=False).encode("utf-8"))
+            return
+        if not os.path.isfile(path):
+            self._send_json(400, json.dumps({"error": "不是文件"}, ensure_ascii=False).encode("utf-8"))
+            return
+        mime, _ = mimetypes.guess_type(path)
+        if not mime or not mime.startswith("image/"):
+            self._send_json(400, json.dumps({"error": "不是图片文件"}, ensure_ascii=False).encode("utf-8"))
+            return
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError as exc:
+            self._send_json(400, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
+            return
+        self._send_bytes(200, data, mime)
 
     def _handle_knowledge_list(self):
         entries = _load_knowledge()
@@ -1266,12 +1870,121 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send_json(status, raw)
 
+    def _proxy_sessions(self):
+        """List sessions, hiding child sessions spawned by subagents."""
+        status, raw = oc_request("GET", "/session")
+        if status == 200 and raw:
+            try:
+                sessions = json.loads(raw.decode("utf-8"))
+                if isinstance(sessions, list):
+                    sessions = [
+                        s
+                        for s in sessions
+                        if isinstance(s, dict) and not s.get("parentID")
+                    ]
+                    raw = json.dumps(sessions, ensure_ascii=False).encode("utf-8")
+            except Exception:
+                pass
+        self._send_json(status, raw or b"[]")
+
+    def _handle_scheduled_task(self, task_id=None):
+        body = self._read_json_body() or {}
+        with _TASK_LOCK:
+            tasks = _load_tasks()
+        if task_id is None:
+            if not str(body.get("prompt") or "").strip():
+                self._send_json(400, b'{"error":"prompt required"}')
+                return
+            schedule = body.get("schedule")
+            if not isinstance(schedule, dict):
+                schedule = {"kind": "interval", "minutes": 60}
+            task = {
+                "id": "task_" + secrets.token_hex(4),
+                "name": str(body.get("name") or "定时任务").strip()[:80],
+                "prompt": str(body.get("prompt") or "").strip(),
+                "schedule": schedule,
+                "sessionID": str(body.get("sessionID") or ""),
+                "enabled": bool(body.get("enabled", True)),
+                "autoApprove": bool(body.get("autoApprove", True)),
+                "createdAt": int(time.time() * 1000),
+                "status": "idle",
+                "startedAt": None,
+                "finishedAt": None,
+                "lastRun": None,
+                "lastResult": "",
+                "lastError": "",
+                "history": [],
+            }
+            task["nextRun"] = _task_next_run(task)
+            tasks.append(task)
+            with _TASK_LOCK:
+                _save_tasks(tasks)
+            _TASK_WAKE.set()
+            self._send_json(
+                200, json.dumps(task, ensure_ascii=False).encode("utf-8")
+            )
+            return
+        found = None
+        for t in tasks:
+            if t.get("id") == task_id:
+                found = t
+                break
+        if not found:
+            self._send_json(404, b'{"error":"not found"}')
+            return
+        if body.get("action") == "run":
+            if _task_status(found) == "running":
+                self._send_json(409, b'{"error":"task already running"}')
+                return
+            try:
+                _start_task(found)
+            except Exception as exc:
+                found["status"] = "failed"
+                found["finishedAt"] = int(time.time() * 1000)
+                found["lastError"] = str(exc)[:300]
+                _record_history(found, int(time.time() * 1000), found["lastError"])
+                found["nextRun"] = _task_next_run(found)
+        elif body.get("action") == "clear_history":
+            found["history"] = []
+        else:
+            for key in ("name", "prompt", "sessionID"):
+                if key in body:
+                    found[key] = str(body.get(key) or "").strip()[:2000]
+            if isinstance(body.get("schedule"), dict):
+                found["schedule"] = body["schedule"]
+            if "enabled" in body:
+                found["enabled"] = bool(body["enabled"])
+            if "autoApprove" in body:
+                found["autoApprove"] = bool(body["autoApprove"])
+        found["nextRun"] = _task_next_run(found)
+        with _TASK_LOCK:
+            _save_tasks(tasks)
+        self._send_json(200, json.dumps(found, ensure_ascii=False).encode("utf-8"))
+
+    def _drain_body(self):
+        # 必须把未读的请求体读完，否则 keep-alive 连接里残留的字节会被当成
+        # 下一个请求的起始，产生 "Unsupported method ('{}'GET')" 之类的 501。
+        if getattr(self, "_body_consumed", True):
+            return
+        self._body_consumed = True
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except Exception:
+            length = 0
+        if length > 0:
+            try:
+                self.rfile.read(length)
+            except Exception:
+                pass
+
     def _read_json_body(self):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
+            self._body_consumed = True
             return None
         if length > MAX_BODY_BYTES:
             raise PayloadTooLarge()
+        self._body_consumed = True
         raw = self.rfile.read(length)
         try:
             return json.loads(raw.decode("utf-8"))
@@ -1469,11 +2182,15 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         events.put(("data", chunk), timeout=5)
                     except queue.Full:
+                        # The client is too slow to keep up. Give up on this
+                        # stream; the `finally` below enqueues an `end` marker
+                        # which the writer turns into a `resync` so the client
+                        # refetches instead of keeping a truncated view.
                         break
             except Exception as exc:
                 try:
                     events.put_nowait(
-                        ("error", str(exc).encode("utf-8", "replace"))
+                        ("resync", str(exc).encode("utf-8", "replace"))
                     )
                 except queue.Full:
                     pass
@@ -1501,11 +2218,15 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 if kind == "data":
                     send_chunk(payload)
-                elif kind == "error":
+                elif kind == "resync":
                     line = payload.replace(b"\r", b" ").replace(b"\n", b" ")
-                    send_chunk(b"event: error\ndata: " + line + b"\n\n")
+                    send_chunk(b"event: resync\ndata: " + line + b"\n\n")
                     break
                 else:
+                    # Upstream closed the stream (normal EOF). Tell the client
+                    # to re-sync so a dropped tail of the conversation is
+                    # refetched instead of leaving tools/messages stuck.
+                    send_chunk(b"event: resync\ndata: upstream closed\n\n")
                     break
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -1540,7 +2261,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._proxy_events()
                 return
             if path == "/api/sessions":
-                self._proxy_json("GET", "/session")
+                self._proxy_sessions()
                 return
             if path == "/api/session/status":
                 # Current status of every session (busy/retry/idle + the reason,
@@ -1570,11 +2291,36 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/questions":
                 self._proxy_json("GET", "/question")
                 return
+            if path == "/api/permissions":
+                # Pending tool-permission requests (e.g. a tool touching files
+                # outside the workspace). Without surfacing + answering these,
+                # the agent's tool calls hang forever and the UI looks frozen.
+                self._proxy_json("GET", "/permission", timeout=10)
+                return
             if path == "/api/settings":
                 self._send_settings()
                 return
+            if path == "/api/scheduled-tasks":
+                with _TASK_LOCK:
+                    tasks = _load_tasks()
+                self._send_json(
+                    200, json.dumps(tasks, ensure_ascii=False).encode("utf-8")
+                )
+                return
             if path == "/api/knowledge":
                 self._handle_knowledge_list()
+                return
+            if path == "/api/skills":
+                self._handle_skills_list()
+                return
+            if path == "/api/directory/list":
+                self._handle_directory_list()
+                return
+            if path == "/api/directory/read":
+                self._handle_directory_read()
+                return
+            if path == "/api/directory/image":
+                self._handle_directory_image()
                 return
             if path == "/api/auto-compact":
                 self._send_json(
@@ -1589,8 +2335,17 @@ class Handler(BaseHTTPRequestHandler):
                     ).encode("utf-8"),
                 )
                 return
+            if path == "/agent":
+                self._serve_static("/agent.html")
+                return
             if path == "/settings":
                 self._serve_static("/settings.html")
+                return
+            if path == "/knowledge":
+                self._serve_static("/knowledge.html")
+                return
+            if path == "/directory":
+                self._serve_static("/directory.html")
                 return
             match = MESSAGES_RE.match(path)
             if match:
@@ -1608,6 +2363,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        self._body_consumed = False
         try:
             if path == "/api/login":
                 self._handle_login()
@@ -1619,6 +2375,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/settings":
                 self._handle_settings_save()
+                return
+            if path == "/api/scheduled-tasks":
+                self._handle_scheduled_task()
+                return
+            match = TASK_RE.match(path)
+            if match:
+                self._handle_scheduled_task(unquote(match.group(1)))
+                return
+            match = SKILL_RE.match(path)
+            if match:
+                self._handle_skill_update(unquote(match.group(1)))
                 return
             if path == "/api/knowledge":
                 self._handle_knowledge_create()
@@ -1688,15 +2455,34 @@ class Handler(BaseHTTPRequestHandler):
                         self._send_json(400, b'{"error":"empty message"}')
                         return
                     parts = [{"type": "text", "text": text}]
-                try:
-                    _maybe_auto_compact(sid, body.get("model"))
-                except Exception:
-                    pass
                 payload = {"parts": parts}
                 if body.get("model"):
                     payload["model"] = body["model"]
-                self._proxy_json(
-                    "POST", "/session/" + sid + "/prompt_async", payload
+
+                # Auto-compaction (summarize + KB extraction) can take minutes.
+                # Run compaction *then* the actual prompt submission together in
+                # a background thread so the browser gets an immediate response
+                # instead of a multi-minute hang / proxy timeout. Ordering is
+                # preserved: the prompt is still submitted only after the
+                # session has been compacted.
+                def _bg_send(_sid=sid, _model=body.get("model"), _payload=payload):
+                    try:
+                        _maybe_auto_compact(_sid, _model)
+                    except Exception:
+                        pass
+                    try:
+                        oc_request(
+                            "POST",
+                            "/session/" + _sid + "/prompt_async",
+                            body=_payload,
+                            timeout=60,
+                        )
+                    except Exception:
+                        pass
+
+                threading.Thread(target=_bg_send, daemon=True).start()
+                self._send_json(
+                    202, b'{"accepted":true}'
                 )
                 return
             match = ABORT_RE.match(path)
@@ -1719,11 +2505,28 @@ class Handler(BaseHTTPRequestHandler):
                 rid = quote(match.group(1), safe="")
                 self._proxy_json("POST", "/question/" + rid + "/reject", {})
                 return
+            match = PERMISSION_REPLY_RE.match(path)
+            if match:
+                pid = quote(match.group(1), safe="")
+                body = self._read_json_body() or {}
+                reply = body.get("reply")
+                if reply not in ("once", "always", "reject"):
+                    self._send_json(
+                        400,
+                        b'{"error":"reply must be once, always or reject"}',
+                    )
+                    return
+                self._proxy_json(
+                    "POST", "/permission/" + pid + "/reply", {"reply": reply}
+                )
+                return
             self._send_json(404, b'{"error":"not found"}')
         except PayloadTooLarge:
             self._send_json(413, b'{"error":"payload too large"}')
         except Exception as exc:
             self._send_json(500, json.dumps({"error": str(exc)}).encode("utf-8"))
+        finally:
+            self._drain_body()
 
     def do_DELETE(self):
         path = urlparse(self.path).path
@@ -1734,6 +2537,15 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 eid = unquote(match.group(1))
                 self._handle_knowledge_delete(eid)
+                return
+            match = TASK_RE.match(path)
+            if match:
+                tid = unquote(match.group(1))
+                with _TASK_LOCK:
+                    tasks = _load_tasks()
+                with _TASK_LOCK:
+                    _save_tasks([t for t in tasks if t.get("id") != tid])
+                self._send_json(200, b"{}")
                 return
             match = SESSION_RE.match(path)
             if match:
@@ -1746,6 +2558,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    threading.Thread(target=_scheduler_loop, daemon=True).start()
     server = ThreadingHTTPServer((WEB_HOST, WEB_PORT), Handler)
     print("OpenCode Chat  ->  http://127.0.0.1:%d" % WEB_PORT)
     print("opencode server ->  %s" % OC_URL)

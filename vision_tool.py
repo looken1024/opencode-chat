@@ -64,10 +64,15 @@ def _read_json(path, default):
         return default
 
 
-def _provider_credentials():
+def _provider_credentials(base=None):
     cfg = _read_json(OPENCODE_CONFIG, {})
     providers = cfg.get("provider") or cfg.get("providers") or {}
-    spec = providers.get("my-deepseek") or {}
+    provider_id = (
+        "opencode-go"
+        if "opencode.ai/inference/go" in str(base or "")
+        else "my-deepseek"
+    )
+    spec = providers.get(provider_id) or {}
     options = spec.get("options") or spec.get("settings") or {}
     return options.get("baseURL") or options.get("base_url"), options.get("apiKey")
 
@@ -83,7 +88,7 @@ def load_settings():
             cfg[key] = val
     if stored.get("api_key"):
         cfg["api_key"] = stored["api_key"]
-    base, key = _provider_credentials()
+    base, key = _provider_credentials(stored.get("base_url"))
     if not cfg.get("base_url"):
         cfg["base_url"] = base or DEFAULT_CFG["base_url"]
     if not cfg.get("api_key"):
@@ -107,7 +112,7 @@ def public_settings():
     raw = _read_json(SETTINGS_FILE, {})
     stored = raw.get("image_recognition") or {}
     has_stored_key = bool(stored.get("api_key"))
-    _base, provider_key = _provider_credentials()
+    _base, provider_key = _provider_credentials(stored.get("base_url"))
     out = dict(cfg)
     out["api_key"] = ""
     out["api_key_set"] = bool(cfg.get("api_key"))
@@ -175,8 +180,10 @@ def call_vision(image_bytes, mime, prompt, cfg=None):
         url,
         data=json.dumps(body).encode("utf-8"),
         headers={
+            "User-Agent": "opencode-chat/1.0",
             "Content-Type": "application/json",
             "Authorization": "Bearer " + cfg["api_key"],
+            "x-opencode-session": "opencode-chat-vision",
         },
         method="POST",
     )
@@ -221,8 +228,10 @@ def call_chat(messages, model=None, max_tokens=1024, cfg=None, timeout=None):
         url,
         data=json.dumps(body).encode("utf-8"),
         headers={
+            "User-Agent": "opencode-chat/1.0",
             "Content-Type": "application/json",
             "Authorization": "Bearer " + cfg["api_key"],
+            "x-opencode-session": "opencode-chat-vision",
         },
         method="POST",
     )
