@@ -541,12 +541,13 @@
 
   function articleRefPrompt(a) {
     return (
-      "请基于下面这篇公众号文章继续修改、调整，不要直接发布。改好后调用 baoyu-post-to-wechat 技能，" +
-      "把定稿保存到微信公众号草稿箱（仅存草稿，不要群发/发布），并把返回的 media_id 写回文章列表，" +
-      "文件路径 /home/work/opencode-chat/articles.json，保持其他字段不变后原子替换。\n\n" +
-      "文章 ID：" + a.id + "\n" +
-      "标题：" + a.title + "\n" +
-      "正文：\n" + a.content
+      "请在 /home/work/opencode-chat/articles.json 中找到 ID 为 " + a.id +
+      "、标题为《" + a.title + "》的公众号文章，按 id 读取 content 字段作为全文；" +
+      "定稿 Markdown 也可能在 /home/work/opencode-chat/wechat-articles/ 目录下。" +
+      "基于这篇文章继续修改、调整，不要直接发布。改好后调用 baoyu-post-to-wechat 技能，" +
+      "把定稿保存到微信公众号草稿箱（仅存草稿，不要群发/发布），" +
+      "并把返回的 media_id 写回 articles.json 中该条的 draftMediaId 字段，" +
+      "保持其他字段不变后用临时文件加 os.replace 原子替换。"
     );
   }
 
