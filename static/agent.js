@@ -23,6 +23,136 @@
     });
   }
 
+  var newsGroups = [];
+  var newsCategory = "全部";
+  var newsLoading = false;
+
+  function loadNews(force) {
+    if (newsLoading) return;
+    newsLoading = true;
+    var box = $("#news-list");
+    box.innerHTML = '<div class="loading-state">加载中…</div>';
+    $("#news-hint").hidden = true;
+    api("/api/news" + (force ? "?refresh=1" : "")).then(function (data) {
+      newsGroups = Array.isArray(data.groups) ? data.groups : [];
+      newsGroups.forEach(function (g) {
+        (g.items || []).forEach(function (it) { it.category = g.name; });
+      });
+      $("#news-updated").textContent = data.updated ? "更新于 " + data.updated : "";
+      if (!data.live || data.error) {
+        var hint = $("#news-hint");
+        hint.textContent = "实时获取失败，当前为本地缓存数据" +
+          (data.error ? "：" + data.error : "。") + " 可点“刷新”重试。";
+        hint.hidden = false;
+      }
+      renderNewsTabs();
+      renderNewsList();
+    }).catch(function (err) {
+      box.innerHTML = '<div class="task-error-line">加载新闻失败：' + esc(err.message) + "</div>";
+    }).then(function () { newsLoading = false; });
+  }
+
+  function visibleNews() {
+    if (newsCategory === "全部") {
+      var all = [];
+      newsGroups.forEach(function (g) { all = all.concat(g.items || []); });
+      return all;
+    }
+    var group = newsGroups.filter(function (g) { return g.name === newsCategory; })[0];
+    return group ? (group.items || []) : [];
+  }
+
+  function renderNewsTabs() {
+    var names = ["全部"];
+    newsGroups.forEach(function (g) { names.push(g.name); });
+    if (names.indexOf(newsCategory) < 0) newsCategory = "全部";
+    var html = "";
+    names.forEach(function (name) {
+      var count = 0;
+      if (name === "全部") {
+        newsGroups.forEach(function (g) { count += (g.items || []).length; });
+      } else {
+        var group = newsGroups.filter(function (g) { return g.name === name; })[0];
+        count = group ? (group.items || []).length : 0;
+      }
+      html +=
+        '<button class="news-tab' + (name === newsCategory ? " active" : "") +
+        '" type="button" data-category="' + esc(name) + '">' + esc(name) +
+        '<span class="news-tab-count">' + count + "</span></button>";
+    });
+    $("#news-tabs").innerHTML = html;
+  }
+
+  function renderNewsList() {
+    var box = $("#news-list");
+    var items = visibleNews();
+    if (!items.length) {
+      box.innerHTML = '<div class="task-empty">暂无热点新闻。</div>';
+      return;
+    }
+    var html = "";
+    items.forEach(function (item, i) {
+      var rank = Number(item.rank) || i + 1;
+      html +=
+        '<article class="news-item" data-index="' + i + '">' +
+        '<span class="news-rank' + (rank <= 3 ? " top" : "") + '">' + rank + "</span>" +
+        '<div class="news-item-main">' +
+        '<div class="news-item-title">' + esc(item.title) + "</div>" +
+        '<div class="news-item-meta">' +
+        (item.category ? "<span>" + esc(item.category) + "</span>" : "") +
+        (item.hot ? '<span class="news-hot">' + esc(item.hot) + "</span>" : "") +
+        (item.extra ? "<span>" + esc(item.extra) + "</span>" : "") +
+        "</div></div>" +
+        '<span class="news-arrow">›</span>' +
+        "</article>";
+    });
+    box.innerHTML = html;
+  }
+
+  function openNewsModal(item) {
+    $("#news-detail-title").textContent = item.title || "新闻详情";
+    var meta = [];
+    if (item.category) meta.push(esc(item.category));
+    if (item.hot) meta.push(esc(item.hot));
+    if (item.extra) meta.push(esc(item.extra));
+    var html =
+      '<div class="news-detail-meta">' + meta.join(" · ") + "</div>" +
+      '<div class="news-detail-content">' + esc(item.detail || item.title) + "</div>";
+    var url = String(item.url || "");
+    if (/^https?:\/\//i.test(url)) {
+      html +=
+        '<div class="news-detail-link"><a href="' + esc(url) +
+        '" target="_blank" rel="noopener noreferrer">查看原文 ↗</a></div>';
+    }
+    $("#news-modal-body").innerHTML = html;
+    $("#news-modal").hidden = false;
+  }
+
+  function closeNewsModal() {
+    $("#news-modal").hidden = true;
+    $("#news-modal-body").innerHTML = "";
+  }
+
+  $("#news-tabs").addEventListener("click", function (e) {
+    var btn = e.target.closest ? e.target.closest(".news-tab") : null;
+    if (!btn) return;
+    newsCategory = btn.getAttribute("data-category");
+    renderNewsTabs();
+    renderNewsList();
+  });
+
+  $("#news-list").addEventListener("click", function (e) {
+    var card = e.target.closest ? e.target.closest(".news-item") : null;
+    if (!card) return;
+    var index = parseInt(card.getAttribute("data-index"), 10);
+    var item = visibleNews()[index];
+    if (item) openNewsModal(item);
+  });
+
+  $("#news-refresh").addEventListener("click", function () { loadNews(true); });
+  $("#news-modal-close").addEventListener("click", closeNewsModal);
+  $("#news-modal-backdrop").addEventListener("click", closeNewsModal);
+
   function scheduleText(task) {
     var s = task.schedule || {};
     if (s.kind === "daily") return "每天 " + esc(s.time || "09:00");
@@ -34,15 +164,45 @@
   }
 
   var frameState = {};
+  var frameStateAt = {};
+  var frameStateTimer = {};
+  function frameHasContent(frame) {
+    try {
+      var doc = frame.contentDocument;
+      return !!(doc && doc.body && String(doc.body.innerText || doc.body.textContent || "").trim());
+    } catch (e) {
+      return false;
+    }
+  }
+  function showFrameLoading(panel) {
+    var box = panel.querySelector(".frame-loading");
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "loading-state frame-loading";
+      box.textContent = "加载中…";
+    }
+    if (box.parentNode !== panel) panel.insertBefore(box, panel.firstChild);
+  }
+  function clearFrameLoading(panel) {
+    var box = panel.querySelector(".frame-loading");
+    if (box && box.parentNode) box.parentNode.removeChild(box);
+  }
   function loadFrame(name) {
     var frame = document.querySelector('[data-frame="' + name + '"]');
     if (!frame) return;
-    if (frameState[name] === "loaded" || frameState[name] === "loading") return;
+    var state = frameState[name];
+    if (state === "loading") {
+      if (Date.now() - (frameStateAt[name] || 0) < 3000) return;
+    } else if (state === "loaded" && frameHasContent(frame)) {
+      return;
+    }
     var panel = document.getElementById("panel-" + name);
-    var retry = frameState[name] === "error";
+    var retry = state === "error" || state === "stuck";
     var oldError = panel.querySelector(".frame-error");
     if (oldError) panel.removeChild(oldError);
+    showFrameLoading(panel);
     frameState[name] = "loading";
+    frameStateAt[name] = Date.now();
     frame.onload = function () {
       try {
         var doc = frame.contentDocument;
@@ -58,10 +218,18 @@
           doc.head.appendChild(style);
         }
       } catch (e) {}
+      clearFrameLoading(panel);
+      if (frameStateTimer[name]) clearTimeout(frameStateTimer[name]);
       frameState[name] = "loaded";
+      frameStateAt[name] = Date.now();
     };
     frame.onerror = function () {
       frameState[name] = "error";
+      frameStateAt[name] = Date.now();
+      if (frameStateTimer[name]) clearTimeout(frameStateTimer[name]);
+      clearFrameLoading(panel);
+      var old = panel.querySelector(".frame-error");
+      if (old) panel.removeChild(old);
       var box = document.createElement("div");
       box.className = "task-error frame-error";
       var msg = document.createElement("span");
@@ -78,6 +246,14 @@
       box.appendChild(btn);
       panel.insertBefore(box, frame);
     };
+    if (frameStateTimer[name]) clearTimeout(frameStateTimer[name]);
+    frameStateTimer[name] = setTimeout(function () {
+      if (frameState[name] !== "loading") return;
+      if (Date.now() - (frameStateAt[name] || 0) < 3000) return;
+      frameState[name] = "stuck";
+      showFrameLoading(panel);
+      frame.src = "/" + name + "?retry=" + Date.now();
+    }, 4000);
     frame.src = "/" + name + (retry ? "?retry=" + Date.now() : "");
   }
 
@@ -88,8 +264,9 @@
     $$(".agent-panel").forEach(function (panel) {
       panel.hidden = panel.id !== "panel-" + name;
     });
-    if (name !== "tasks" && name !== "skills") loadFrame(name);
+    if (name !== "tasks" && name !== "skills" && name !== "news") loadFrame(name);
     if (name === "skills") loadSkills();
+    if (name === "news" && !newsGroups.length) loadNews();
   }
 
   $("#agent-tabs").addEventListener("click", function (e) {
@@ -258,12 +435,12 @@
   function loadSkills() {
     var box = $("#skill-list");
     showSkillError("");
-    if (box) box.innerHTML = '<div class="task-empty">加载中…</div>';
+    if (box) box.innerHTML = '<div class="loading-state">加载中…</div>';
     api("/api/skills").then(function (data) {
       skills = Array.isArray(data.skills) ? data.skills : [];
       renderSkills();
     }).catch(function (err) {
-      if (box) box.innerHTML = '<div class="task-error-line">' + esc(err.message) + "</div>";
+      if (box) box.innerHTML = '<div class="task-error-line">加载失败：' + esc(err.message) + "</div>";
     });
   }
 
@@ -308,6 +485,10 @@
   }
 
   function loadTasks() {
+    var box = $("#task-list");
+    if (box && !box.querySelector(".task-card")) {
+      box.innerHTML = '<div class="loading-state">加载中…</div>';
+    }
     return api("/api/scheduled-tasks").then(function (list) {
       tasks = Array.isArray(list) ? list : [];
       renderTasks();
@@ -339,6 +520,7 @@
   $("#task-modal-backdrop").addEventListener("click", closeModal);
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && !$("#task-modal").hidden) closeModal();
+    if (e.key === "Escape" && !$("#news-modal").hidden) closeNewsModal();
   });
   $("#task-refresh").addEventListener("click", function () { loadTasks(); loadSessions(); });
 
@@ -452,7 +634,7 @@
   });
 
   syncScheduleFields();
-  selectTab("tasks");
+  selectTab("news");
   loadTasks();
   loadSessions();
 })();

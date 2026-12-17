@@ -8,6 +8,8 @@ __pycache__/
 settings.json
 knowledge.json
 knowledge.json.tmp
+memos.json
+memos.json.tmp
 .web-supervisor.pid
 static.bak.*/
 uploads/

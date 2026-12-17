@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>阅读器 · OpenCode Chat</title>
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='67' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
+    />
+    <script src="/no-swipe.js?v=20261212b"></script>
+    <link rel="stylesheet" href="/style.css?v=20261214d" />
+    <script>
+      (function () {
+        try {
+          var p = JSON.parse(localStorage.getItem("oc-reader-prefs") || "{}") || {};
+          document.documentElement.setAttribute("data-reader-theme", p.theme || "paper");
+        } catch (e) {
+          document.documentElement.setAttribute("data-reader-theme", "paper");
+        }
+      })();
+    </script>
+  </head>
+  <body class="reader-page">
+    <header class="reader-topbar" id="reader-topbar">
+      <button class="icon-btn" id="reader-back" title="返回书架">←</button>
+      <div class="reader-title" id="reader-title">加载中…</div>
+      <div class="reader-top-actions">
+        <button class="btn mini" id="reader-chapters" type="button">☰ 目录</button>
+        <button class="btn mini" id="reader-settings" type="button">Aa 设置</button>
+      </div>
+    </header>
+
+    <main class="reader-scroll" id="reader-scroll">
+      <div class="reader-page-inner">
+        <div class="reader-content" id="reader-content"><div class="loading-state">加载中…</div></div>
+        <div class="reader-end" id="reader-end"></div>
+      </div>
+    </main>
+
+    <footer class="reader-bottombar" id="reader-bottombar">
+      <span class="reader-pct" id="reader-pct">0%</span>
+      <input type="range" class="reader-range" id="reader-range" min="0" max="1000" value="0" />
+      <span class="reader-stat" id="reader-stat">0 / 0 字</span>
+    </footer>
+
+    <aside class="reader-drawer" id="reader-drawer" hidden>
+      <div class="reader-drawer-head">
+        <span>目录</span>
+        <button class="icon-btn" id="reader-drawer-close" type="button">×</button>
+      </div>
+      <div class="reader-chapter-list" id="reader-chapter-list"></div>
+    </aside>
+    <div class="reader-scrim" id="reader-scrim" hidden></div>
+
+    <div class="reader-sheet" id="reader-sheet" hidden>
+      <div class="reader-sheet-head">
+        <span>阅读设置</span>
+        <button class="icon-btn" id="reader-sheet-close" type="button">×</button>
+      </div>
+      <div class="reader-setting">
+        <label>字号 <span id="reader-font-val">20px</span></label>
+        <div class="reader-stepper">
+          <button class="btn" id="font-minus" type="button">A−</button>
+          <button class="btn" id="font-plus" type="button">A＋</button>
+        </div>
+      </div>
+      <div class="reader-setting">
+        <label for="reader-font-family">字体</label>
+        <select id="reader-font-family">
+          <option value="serif">宋体 / 衬线</option>
+          <option value="sans">黑体 / 无衬线</option>
+        </select>
+      </div>
+      <div class="reader-setting">
+        <label for="reader-line-height">行距 <span id="reader-line-val">1.9</span></label>
+        <input type="range" id="reader-line-height" min="14" max="26" value="19" />
+      </div>
+      <div class="reader-setting">
+        <label>背景</label>
+        <div class="reader-themes" id="reader-themes">
+          <button class="reader-theme active" data-theme="paper" type="button" title="纸张白">A</button>
+          <button class="reader-theme" data-theme="cream" type="button" title="米黄">A</button>
+          <button class="reader-theme" data-theme="green" type="button" title="护眼绿">A</button>
+          <button class="reader-theme" data-theme="sepia" type="button" title="羊皮纸">A</button>
+          <button class="reader-theme" data-theme="night" type="button" title="深夜">A</button>
+        </div>
+      </div>
+      <div class="reader-setting">
+        <label for="reader-brightness">亮度 <span id="reader-bright-val">100%</span></label>
+        <input type="range" id="reader-brightness" min="30" max="100" value="100" />
+      </div>
+      <div class="reader-sheet-tip">设置自动保存，进度随阅读自动同步。</div>
+    </div>
+
+    <div class="reader-dim" id="reader-dim"></div>
+    <div class="reader-toast" id="reader-toast" hidden></div>
+
+    <script src="/reader.js?v=20261214e"></script>
+  </body>
+</html>

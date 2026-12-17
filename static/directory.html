@@ -8,9 +8,10 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="/style.css?v=20261210d" />
+    <link rel="stylesheet" href="/style.css?v=20261214b" />
     <script src="/no-swipe.js?v=20261210d"></script>
     <script src="/theme-sync.js?v=20261212a"></script>
+    <script src="/markdown.js?v=20261213a"></script>
     <script>
       (function () {
         try {
@@ -42,7 +43,7 @@
       <button class="dir-expand" id="dir-expand" title="展开目录" aria-label="展开目录">›</button>
       <main class="dir-view">
         <div class="dir-view-head" id="dir-view-head">选择一个文件查看内容</div>
-        <pre class="dir-content" id="dir-content"></pre>
+        <div class="dir-content" id="dir-content"><div class="loading-state">加载中…</div></div>
       </main>
     </div>
 
@@ -61,8 +62,24 @@
           });
         });
       };
+      var apiPost = function (u, body) {
+        return fetch(u, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body || {})
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (j) {
+            if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+            return j;
+          });
+        });
+      };
       var current = '/home';
       var selected = null;
+      var shelfPaths = {};
+      api('/api/bookshelf').then(function (d) {
+        (d.items || []).forEach(function (b) { shelfPaths[b.path] = true; });
+      }).catch(function () {});
 
       function setCollapsed(on) {
         $('dir-body').classList.toggle('collapsed', !!on);
@@ -72,6 +89,36 @@
         if (n < 1024) return n + ' B';
         if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
         return (n / 1024 / 1024).toFixed(1) + ' MB';
+      }
+
+      function setViewHead(path, isTxt, name) {
+        var head = $('dir-view-head');
+        head.style.display = '';
+        if (!isTxt) {
+          head.textContent = path;
+          return;
+        }
+        head.innerHTML = '<span class="dir-head-path">' + esc(path) + '</span>'
+          + '<button class="btn mini" id="add-shelf" type="button">＋ 添加书架</button>';
+        var btn = $('add-shelf');
+        if (shelfPaths[path]) {
+          btn.textContent = '✓ 已在书架';
+          btn.disabled = true;
+        }
+        btn.addEventListener('click', function () {
+          btn.disabled = true;
+          btn.textContent = '添加中…';
+          apiPost('/api/bookshelf', { path: path, name: name || path })
+            .then(function (d) {
+              shelfPaths[path] = true;
+              btn.textContent = d.duplicate ? '✓ 已在书架' : '✓ 已加入书架';
+            })
+            .catch(function (e) {
+              btn.disabled = false;
+              btn.textContent = '＋ 添加书架';
+              alert('添加书架失败：' + e.message);
+            });
+        });
       }
 
       var COMMON_KW = 'abstract as assert async await break case catch class const constructor continue debugger default '
@@ -173,10 +220,10 @@
         $('dir-path').textContent = current;
         $('dir-view-head').textContent = '';
         $('dir-view-head').style.display = 'none';
-        $('dir-content').classList.remove('is-image');
-        $('dir-content').textContent = '';
+        $('dir-content').classList.remove('is-image', 'md-view');
+        $('dir-content').innerHTML = '<div class="loading-state">加载中…</div>';
         $('dir-up').disabled = current === '/home';
-        $('dir-list').innerHTML = '<div class="empty">加载中…</div>';
+        $('dir-list').innerHTML = '<div class="loading-state">加载中…</div>';
         api('/api/directory/list?path=' + encodeURIComponent(current)).then(function (data) {
           var html = '';
           (data.items || []).forEach(function (it) {
@@ -203,9 +250,9 @@
 
       function loadFile(path) {
         selected = path;
-        $('dir-view-head').textContent = path;
-        $('dir-view-head').style.display = '';
-        $('dir-content').textContent = '读取中…';
+        setViewHead(path, false);
+        $('dir-content').classList.remove('is-image', 'md-view');
+        $('dir-content').innerHTML = '<div class="loading-state">加载中…</div>';
         Array.prototype.forEach.call(document.querySelectorAll('.dir-item'), function (el) {
           el.classList.toggle('selected', el.dataset.path === path);
         });
@@ -215,15 +262,24 @@
             $('dir-content').innerHTML = '<img class="dir-image" alt="' + esc(data.name || '') + '" src="/api/directory/image?path=' + encodeURIComponent(path) + '">';
             return;
           }
-          $('dir-content').classList.remove('is-image');
+          $('dir-content').classList.remove('is-image', 'md-view');
           if (data.binary) {
             $('dir-content').textContent = '二进制文件，不显示内容。\n\n' + (data.name || '');
             return;
           }
-          $('dir-content').innerHTML = highlightCode(data.text || '', data.name || path)
+          var name = data.name || path;
+          setViewHead(path, /\.txt$/i.test(name), name);
+          var isMarkdown = /\.(md|markdown|mdown|mkd)$/i.test(name);
+          if (isMarkdown && typeof window.renderMarkdown === 'function') {
+            $('dir-content').classList.add('md-view');
+            $('dir-content').innerHTML = '<div class="md">' + window.renderMarkdown(data.text || '') + '</div>'
+              + (data.truncated ? '<p>…（内容过长，仅显示前 2 MB）</p>' : '');
+            return;
+          }
+          $('dir-content').innerHTML = highlightCode(data.text || '', name)
             + (data.truncated ? '\n\n…（内容过长，仅显示前 2 MB）' : '');
         }).catch(function (e) {
-          $('dir-content').classList.remove('is-image');
+          $('dir-content').classList.remove('is-image', 'md-view');
           $('dir-content').textContent = '读取失败：' + e.message;
         });
       }

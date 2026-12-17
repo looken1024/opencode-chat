@@ -616,6 +616,9 @@
   }
 
   function loadSessions() {
+    if (!els.sessionList.querySelector(".session-item")) {
+      els.sessionList.innerHTML = '<div class="loading-state">加载中…</div>';
+    }
     return api("/api/sessions")
       .then(function (list) {
         state.sessions = Array.isArray(list) ? list.filter(isVisibleSession) : [];
@@ -785,6 +788,9 @@
     renderSessions();
     updateHeader();
     renderMessages(true);
+    if (!state.order.length) {
+      els.messages.innerHTML = '<div class="loading-state">加载中…</div>';
+    }
     applySessionStatus();
     loadSessionStatus();
     closeModelMenu();
@@ -866,7 +872,7 @@
     var btn = document.getElementById("load-more");
     if (btn) {
       btn.disabled = true;
-      btn.textContent = "加载中…";
+      btn.innerHTML = '<span class="spin"></span> 加载中…';
     }
     loadSessionMessages(
       state.currentId,
@@ -1923,6 +1929,9 @@
   }
 
   function loadProviders() {
+    if (!els.modelList.querySelector(".model-item")) {
+      els.modelList.innerHTML = '<div class="loading-state">加载中…</div>';
+    }
     return api("/api/providers")
       .then(function (data) {
         state.providers = (data && data.providers) || [];
@@ -3069,6 +3078,10 @@
         ? e.target.closest(".row.assistant .avatar")
         : null;
       if (avatar) showNavLoading("/agent");
+      var userAvatar = e.target.closest
+        ? e.target.closest(".row.user .avatar")
+        : null;
+      if (userAvatar) showNavLoading("/user");
     });
     els.modelBtn.addEventListener("click", function (e) {
       e.stopPropagation();
@@ -3181,8 +3194,57 @@
     });
   }
 
+  function closeImageLightbox() {
+    var box = document.getElementById("image-lightbox");
+    if (!box) return;
+    box.hidden = true;
+    document.body.classList.remove("lightbox-open");
+    var img = box.querySelector("img");
+    if (img) img.removeAttribute("src");
+  }
+
+  function openImageLightbox(src, alt) {
+    var box = document.getElementById("image-lightbox");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "image-lightbox";
+      box.className = "image-lightbox";
+      box.innerHTML = '<img class="image-lightbox-img" alt="">';
+      document.body.appendChild(box);
+      box.addEventListener("click", closeImageLightbox);
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") closeImageLightbox();
+      });
+    }
+    var img = box.querySelector("img");
+    img.alt = alt || "";
+    img.src = src;
+    box.hidden = false;
+    document.body.classList.add("lightbox-open");
+  }
+
+  document.addEventListener("click", function (e) {
+    if (!e.target || !e.target.closest) return;
+    var img = e.target.closest(".md img");
+    if (!img || !img.getAttribute("src")) return;
+    e.preventDefault();
+    openImageLightbox(img.getAttribute("src"), img.getAttribute("alt"));
+  });
+
   bind();
   connectEvents();
+  try {
+    if (new URLSearchParams(location.search).get("articlePrompt")) {
+      var articlePrompt = sessionStorage.getItem("occhat.articlePrompt");
+      if (articlePrompt) {
+        els.input.value = articlePrompt;
+        sessionStorage.removeItem("occhat.articlePrompt");
+        autoGrow();
+        updateSendState();
+        els.input.focus();
+      }
+    }
+  } catch (e) {}
   loadProviders();
   loadAutoCompact();
   loadQuestions();

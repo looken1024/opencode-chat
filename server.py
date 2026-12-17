@@ -13,7 +13,9 @@ Only Python 3.6+ standard library is required.
 import base64
 import datetime
 import gzip
+import hashlib
 import hmac
+import io
 import json
 import mimetypes
 import os
@@ -22,6 +24,7 @@ import re
 import secrets
 import shutil
 import signal
+import ssl
 import subprocess
 import sys
 import threading
@@ -91,12 +94,33 @@ AUTO_KB_ENABLED = os.environ.get("AUTO_KB", "1").lower() not in (
     "off",
     "no",
 )
-KB_EXTRACT_MODEL = os.environ.get("KB_EXTRACT_MODEL", "deepseek-flash")
+KB_EXTRACT_MODEL = os.environ.get("KB_EXTRACT_MODEL", "hy4-flash")
 
 # Scheduled tasks: a run is submitted asynchronously, then settled by polling
 # the session. A run that never settles is failed after this deadline.
 TASK_RUN_TIMEOUT_MS = int(os.environ.get("TASK_RUN_TIMEOUT_MS", "1800000"))
 TASK_CHECK_DELAY_MS = int(os.environ.get("TASK_CHECK_DELAY_MS", "3000"))
+
+# WeChat iLink bridge: a local long-polling client that forwards messages to
+# opencode sessions. Disabled unless explicitly enabled, and only the account
+# that scanned the QR code (plus WECHAT_ALLOW_USERS) may talk to the agent.
+WECHAT_ILINK_ENABLED = os.environ.get("WECHAT_ILINK_ENABLED", "1").lower() not in (
+    "0", "false", "off", "no",
+)
+WECHAT_ALLOW_USERS = set(
+    u.strip() for u in os.environ.get("WECHAT_ALLOW_USERS", "").split(",") if u.strip()
+)
+WECHAT_SESSIONS_FILE = os.environ.get(
+    "WECHAT_SESSIONS_FILE", os.path.join(BASE_DIR, "wechat_sessions.json")
+)
+WECHAT_REPLY_TIMEOUT_MS = int(os.environ.get("WECHAT_REPLY_TIMEOUT_MS", "1800000"))
+WECHAT_CHECK_DELAY_MS = int(os.environ.get("WECHAT_CHECK_DELAY_MS", "3000"))
+_WECHAT_LOCK = threading.Lock()
+_WECHAT_LOG = []
+_WECHAT_LOG_LOCK = threading.Lock()
+_WECHAT_LOGIN = {
+    "status": "idle", "qrcode": "", "qrcode_url": "", "error": "", "generation": 0,
+}
 
 
 class PayloadTooLarge(Exception):
@@ -111,6 +135,19 @@ KNOWLEDGE_FILE = os.environ.get(
 UPLOAD_DIR = os.environ.get(
     "WEB_UPLOAD_DIR", os.path.join(BASE_DIR, "uploads")
 )
+MEMOS_FILE = os.environ.get(
+    "WEB_MEMOS_FILE", os.path.join(BASE_DIR, "memos.json")
+)
+BOOKSHELF_FILE = os.environ.get(
+    "WEB_BOOKSHELF_FILE", os.path.join(BASE_DIR, "bookshelf.json")
+)
+ARTICLES_FILE = os.environ.get(
+    "WEB_ARTICLES_FILE", os.path.join(BASE_DIR, "articles.json")
+)
+MEMO_UPLOAD_DIR = os.environ.get(
+    "WEB_MEMO_UPLOAD_DIR", os.path.join(UPLOAD_DIR, "memos")
+)
+MAX_MEMO_FILE_BYTES = int(os.environ.get("MAX_MEMO_FILE_BYTES", str(20 * 1024 * 1024)))
 MCP_SERVER_NAME = "opencode-chat-tools"
 MCP_SERVER_PATH = os.path.join(BASE_DIR, "mcp_server.py")
 OPENCODE_CONFIG = os.environ.get(
@@ -118,6 +155,8 @@ OPENCODE_CONFIG = os.environ.get(
 )
 
 import vision_tool  # noqa: E402
+import wechat_ilink  # noqa: E402
+import segno  # noqa: E402
 
 _parsed = urlparse(OC_URL)
 OC_SCHEME = _parsed.scheme or "http"
@@ -141,6 +180,12 @@ QUESTION_REPLY_RE = re.compile(r"^/api/questions/([^/]+)/reply$")
 QUESTION_REJECT_RE = re.compile(r"^/api/questions/([^/]+)/reject$")
 PERMISSION_REPLY_RE = re.compile(r"^/api/permissions/([^/]+)/reply$")
 KNOWLEDGE_RE = re.compile(r"^/api/knowledge/([^/]+)$")
+MEMO_RE = re.compile(r"^/api/memos/([^/]+)$")
+ARTICLE_RE = re.compile(r"^/api/articles/([^/]+)$")
+BOOKSHELF_RE = re.compile(r"^/api/bookshelf/([^/]+)$")
+BOOKSHELF_SUB_RE = re.compile(r"^/api/bookshelf/([^/]+)/(read|progress)$")
+MEMO_MEDIA_RE = re.compile(r"^/api/memos/media/([^/]+)$")
+MEMO_TYPES = ("text", "audio", "image", "video", "file")
 
 PROVIDER_TTL = float(os.environ.get("PROVIDER_CACHE_TTL", "60"))
 _PROVIDER_CACHE = {"time": 0.0, "data": None}
@@ -159,6 +204,174 @@ def _read_json_file(path, default):
         return json.loads(text)
     except Exception:
         return default
+
+
+# Hot news: pull public hot lists from the 60s API and fall back to a bundled
+# local file when the network (or the upstream) is unavailable.
+NEWS_API_BASE = os.environ.get("NEWS_API_BASE", "https://60s.viki.moe/v2").rstrip("/")
+NEWS_FILE = os.environ.get("NEWS_FILE", os.path.join(BASE_DIR, "news.json"))
+NEWS_TTL = float(os.environ.get("NEWS_CACHE_TTL", "600"))
+_NEWS_LOCK = threading.Lock()
+_NEWS_CACHE = {"time": 0.0, "data": None}
+_NEWS_SOURCES = (
+    ("今日要闻", "60s", "每日 60 秒读懂世界"),
+    ("微博热搜", "weibo", "微博热搜榜"),
+    ("知乎热榜", "zhihu", "知乎热榜"),
+)
+
+
+def _news_http_get(endpoint, timeout=8):
+    req = Request(
+        NEWS_API_BASE + "/" + endpoint,
+        headers={"User-Agent": "Mozilla/5.0 (opencode-chat hot news)"},
+    )
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    for attempt in range(3):
+        try:
+            with urlopen(req, timeout=timeout, context=ctx) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except HTTPError as exc:
+            if exc.code != 429 or attempt == 2:
+                raise
+            time.sleep(4 * (attempt + 1))
+
+
+def _news_text(value, limit=4000):
+    text = re.sub(r"<[^>]+>", " ", str(value if value is not None else ""))
+    return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def _news_hot(value):
+    try:
+        return format(int(value), ",") + " 热度"
+    except (TypeError, ValueError):
+        return _news_text(value, 60)
+
+
+def _normalize_news():
+    """Fetch each source into a common {name, items[]} shape.
+
+    A failing source is skipped so the rest still show; only when every source
+    fails do we raise and let the caller fall back to the bundled data.
+    """
+    groups = []
+    errors = []
+    for idx, (name, endpoint, source) in enumerate(_NEWS_SOURCES):
+        if idx:
+            time.sleep(1.5)
+        try:
+            payload = _news_http_get(endpoint)
+            if not isinstance(payload, dict) or payload.get("code") not in (0, 200):
+                raise ValueError(str(payload.get("message") or "bad response"))
+            data = payload.get("data")
+            items = []
+            note = ""
+            if endpoint == "60s":
+                data = data if isinstance(data, dict) else {}
+                for i, title in enumerate(data.get("news") or []):
+                    title = _news_text(title, 300)
+                    if title:
+                        items.append({
+                            "id": "60s-%d" % i,
+                            "rank": i + 1,
+                            "title": title,
+                            "detail": title,
+                            "url": str(data.get("link") or ""),
+                            "hot": "",
+                            "extra": "",
+                        })
+                note = _news_text(data.get("tip"), 200)
+            else:
+                for i, entry in enumerate(data if isinstance(data, list) else []):
+                    if not isinstance(entry, dict):
+                        continue
+                    title = _news_text(entry.get("title"), 300)
+                    if not title:
+                        continue
+                    hot = _news_text(entry.get("hot_value_desc"), 60)
+                    if not hot and entry.get("hot_value"):
+                        hot = _news_hot(entry["hot_value"])
+                    extra = ""
+                    if endpoint == "zhihu":
+                        extra = "回答 %s · 关注 %s · 评论 %s" % (
+                            entry.get("answer_cnt", 0),
+                            entry.get("follower_cnt", 0),
+                            entry.get("comment_cnt", 0),
+                        )
+                    items.append({
+                        "id": "%s-%d" % (endpoint, i),
+                        "rank": i + 1,
+                        "title": title,
+                        "detail": _news_text(
+                            entry.get("detail") or entry.get("desc") or title
+                        ),
+                        "url": str(entry.get("link") or ""),
+                        "hot": hot,
+                        "extra": extra,
+                    })
+            if not items:
+                raise ValueError("empty list")
+            groups.append({
+                "name": name,
+                "source": source,
+                "endpoint": endpoint,
+                "note": note,
+                "items": items,
+            })
+        except Exception as exc:
+            errors.append(name + ": " + str(exc))
+    if not groups:
+        raise ValueError("; ".join(errors) or "no news available")
+    return groups, "; ".join(errors)
+
+
+def _load_fallback_news():
+    data = _read_json_file(NEWS_FILE, {})
+    groups = data.get("groups") if isinstance(data, dict) else None
+    out = []
+    for g in groups if isinstance(groups, list) else []:
+        if not isinstance(g, dict):
+            continue
+        out.append({
+            "name": str(g.get("name") or "新闻"),
+            "source": str(g.get("source") or "本地数据"),
+            "endpoint": str(g.get("endpoint") or ""),
+            "note": str(g.get("note") or ""),
+            "items": [it for it in (g.get("items") or []) if isinstance(it, dict)],
+        })
+    return out
+
+
+def _get_news(force=False):
+    now = time.time()
+    with _NEWS_LOCK:
+        cached = _NEWS_CACHE["data"]
+        if not force and cached and (now - _NEWS_CACHE["time"]) < NEWS_TTL:
+            return cached
+        groups = []
+        error = ""
+        live = False
+        try:
+            groups, error = _normalize_news()
+            live = True
+        except Exception as exc:
+            error = str(exc)
+        if error or not live:
+            fetched = set(g["name"] for g in groups)
+            for g in _load_fallback_news():
+                if g["name"] not in fetched:
+                    groups.append(g)
+        payload = {
+            "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "live": live,
+            "error": error,
+            "groups": groups,
+        }
+        _NEWS_CACHE["data"] = payload
+        _NEWS_CACHE["time"] = now
+        return payload
 
 
 def _load_login_tokens():
@@ -221,7 +434,7 @@ def _save_settings(data):
         "enabled": bool(ir.get("enabled", prev_ir.get("enabled", True))),
         "base_url": str(ir.get("base_url") or prev_ir.get("base_url") or "").strip(),
         "api_key": api_key,
-        "model": str(ir.get("model") or prev_ir.get("model") or "deepseek-flash").strip(),
+        "model": str(ir.get("model") or prev_ir.get("model") or "hy4-flash").strip(),
         "max_tokens": max_tokens,
         "timeout": timeout,
         "prompt": str(
@@ -294,6 +507,184 @@ def _new_knowledge_id(entries):
         if str(e.get("id", "")).startswith(day):
             n += 1
     return "%s-%03d" % (day, n + 1)
+
+
+_MEMO_LOCK = threading.Lock()
+_BOOKSHELF_LOCK = threading.Lock()
+_ARTICLES_LOCK = threading.Lock()
+
+
+def _load_articles():
+    """Return the WeChat article list, newest first."""
+    data = _read_json_file(ARTICLES_FILE, {})
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    out = []
+    for a in items:
+        if not isinstance(a, dict) or not isinstance(a.get("id"), str):
+            continue
+        out.append({
+            "id": a["id"],
+            "title": str(a.get("title") or ""),
+            "summary": str(a.get("summary") or ""),
+            "content": str(a.get("content") or ""),
+            "source": str(a.get("source") or "manual"),
+            "created": str(a.get("created") or ""),
+            "updated": str(a.get("updated") or ""),
+            "draftMediaId": str(a.get("draftMediaId") or ""),
+            "draftPushedAt": str(a.get("draftPushedAt") or ""),
+        })
+    return out
+
+
+def _save_articles(items):
+    tmp = ARTICLES_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"items": items}, fh, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(tmp, 0o600)
+    except Exception:
+        pass
+    os.replace(tmp, ARTICLES_FILE)
+
+
+def _new_article_id():
+    return "art_" + secrets.token_hex(4)
+
+
+def _load_memos():
+    """Return the memo list as dicts (newest first)."""
+    data = _read_json_file(MEMOS_FILE, {})
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    out = []
+    for m in items:
+        if not isinstance(m, dict):
+            continue
+        mid = m.get("id")
+        if not isinstance(mid, str) or not mid:
+            continue
+        mtype = str(m.get("type") or "text")
+        if mtype not in MEMO_TYPES:
+            mtype = "file"
+        out.append(
+            {
+                "id": mid,
+                "type": mtype,
+                "title": str(m.get("title") or ""),
+                "content": str(m.get("content") or ""),
+                "fileName": str(m.get("fileName") or ""),
+                "mime": str(m.get("mime") or ""),
+                "size": int(m.get("size") or 0),
+                "file": str(m.get("file") or ""),
+                "created": str(m.get("created") or ""),
+                "updated": str(m.get("updated") or ""),
+            }
+        )
+    return out
+
+
+def _save_memos(items):
+    payload = {"items": items}
+    tmp = MEMOS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(tmp, 0o600)
+    except Exception:
+        pass
+    os.replace(tmp, MEMOS_FILE)
+
+
+def _new_memo_id():
+    return "memo_" + time.strftime("%Y%m%d%H%M%S") + "_" + secrets.token_hex(4)
+
+
+def _load_bookshelf():
+    data = _read_json_file(BOOKSHELF_FILE, {})
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    out = []
+    for b in items:
+        if not isinstance(b, dict):
+            continue
+        bid = b.get("id")
+        if not isinstance(bid, str) or not bid:
+            continue
+        try:
+            progress = max(0.0, min(1.0, float(b.get("progress") or 0)))
+        except (TypeError, ValueError):
+            progress = 0.0
+        out.append({
+            "id": bid,
+            "path": str(b.get("path") or ""),
+            "name": str(b.get("name") or ""),
+            "wordCount": int(b.get("wordCount") or 0),
+            "lineCount": int(b.get("lineCount") or 0),
+            "progress": progress,
+            "index": b.get("index") if isinstance(b.get("index"), dict) else None,
+            "added": str(b.get("added") or ""),
+        })
+    return out
+
+
+def _save_bookshelf(items):
+    tmp = BOOKSHELF_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"items": items}, fh, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(tmp, 0o600)
+    except Exception:
+        pass
+    os.replace(tmp, BOOKSHELF_FILE)
+
+
+_BOOK_CHAPTER_RE = re.compile(
+    r"^\s*(第[一二三四五六七八九十百千万零〇\d]+[章节回卷篇部][^\n]{0,40}"
+    r"|卷[一二三四五六七八九十百千万零〇\d]+[^\n]{0,40}"
+    r"|Chapter\s+\d+[^\n]{0,40})\s*$",
+    re.I,
+)
+
+
+def _book_stats(path):
+    with open(path, "rb") as fh:
+        text = fh.read().decode("utf-8", "ignore")
+    return len(re.sub(r"\s+", "", text)), text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+
+
+def _book_index(path):
+    """Precomputed line offsets + chapter positions, stored with the shelf item."""
+    with open(path, "rb") as fh:
+        text = fh.read().decode("utf-8", "ignore")
+    lines = text.split("\n")
+    offsets = []
+    pos = 0
+    for line in lines:
+        offsets.append(pos)
+        pos += len(line) + 1
+    chapters = [
+        {"title": line.strip()[:40], "line": i}
+        for i, line in enumerate(lines)
+        if _BOOK_CHAPTER_RE.match(line)
+    ]
+    return {"lineOffsets": offsets, "chapters": chapters}
+
+
+def _memo_file_path(stored_name):
+    """Resolve a stored memo filename, refusing anything outside the memo dir."""
+    if not stored_name or "/" in stored_name or "\\" in stored_name:
+        return None
+    if stored_name in (".", ".."):
+        return None
+    base = os.path.abspath(MEMO_UPLOAD_DIR)
+    full = os.path.abspath(os.path.join(base, stored_name))
+    if not (full.startswith(base + os.sep)):
+        return None
+    return full
 
 
 def _load_opencode_config():
@@ -1319,6 +1710,271 @@ def _scheduler_loop():
         _TASK_WAKE.clear()
 
 
+def _wechat_log_event(message):
+    with _WECHAT_LOG_LOCK:
+        _WECHAT_LOG.append({
+            "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "message": str(message)[:500],
+        })
+        del _WECHAT_LOG[:-100]
+
+
+def _load_wechat_sessions():
+    data = _read_json_file(WECHAT_SESSIONS_FILE, {})
+    if isinstance(data, dict):
+        return {
+            str(k): str(v)
+            for k, v in (data.get("sessions") or {}).items()
+            if k and v
+        }
+    return {}
+
+
+def _save_wechat_sessions(sessions):
+    tmp = WECHAT_SESSIONS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"sessions": sessions}, fh, ensure_ascii=False, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, WECHAT_SESSIONS_FILE)
+
+
+_WECHAT_SESSIONS = _load_wechat_sessions()
+
+
+def _wechat_session_for(user_id):
+    with _WECHAT_LOCK:
+        sid = _WECHAT_SESSIONS.get(user_id)
+        if sid:
+            status, raw = oc_request(
+                "GET", "/session/" + quote(sid, safe=""), timeout=10
+            )
+            if status == 200:
+                return sid
+        status, raw = oc_request(
+            "POST", "/session", {"title": "微信 " + str(user_id)[:20]}, timeout=30
+        )
+        if status >= 400 or not raw:
+            raise RuntimeError("创建会话失败：HTTP %s %s" % (status, (raw or b"")[:200]))
+        sid = json.loads(raw.decode("utf-8")).get("id")
+        if not sid:
+            raise RuntimeError("创建会话响应缺少 id")
+        _WECHAT_SESSIONS[user_id] = sid
+        _save_wechat_sessions(_WECHAT_SESSIONS)
+        return sid
+
+
+def _approve_wechat_permissions(sid):
+    status, raw = oc_request("GET", "/permission", timeout=10)
+    if status != 200 or not raw:
+        return
+    try:
+        pending = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return
+    if not isinstance(pending, list):
+        return
+    for req in pending:
+        req_sid = req.get("sessionID") or (req.get("session") or {}).get("id")
+        pid = req.get("id")
+        if req_sid == sid and pid:
+            oc_request(
+                "POST",
+                "/permission/" + quote(str(pid), safe="") + "/reply",
+                {"reply": "always"},
+                timeout=30,
+            )
+
+
+def _wechat_outcome(sid, started):
+    status, raw = oc_request("GET", "/session/status", timeout=10)
+    if status == 200 and raw:
+        try:
+            states = json.loads(raw.decode("utf-8"))
+            state = states.get(sid) if isinstance(states, dict) else None
+            if isinstance(state, dict) and state.get("type") in ("busy", "retry"):
+                return False, "", ""
+        except Exception:
+            pass
+    status, raw = oc_request(
+        "GET", "/session/" + quote(sid, safe="") + "/message", timeout=15
+    )
+    if status != 200 or not raw:
+        return False, "", ""
+    try:
+        messages = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return False, "", ""
+    if not isinstance(messages, list):
+        return False, "", ""
+    final = None
+    error = ""
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        info = msg.get("info") or {}
+        if info.get("role") != "assistant":
+            continue
+        completed = int((info.get("time") or {}).get("completed") or 0)
+        if completed <= started:
+            continue
+        if info.get("error"):
+            error = str(info["error"])
+        if info.get("finish") == "stop":
+            final = msg
+    if final:
+        return True, _task_result_text(final), ""
+    if error:
+        return True, "", error
+    return False, "", ""
+
+
+def _wechat_allowed(user_id, client):
+    if not user_id:
+        return False
+    allowed = set(WECHAT_ALLOW_USERS)
+    if client.ilink_user_id:
+        allowed.add(client.ilink_user_id)
+    return user_id in allowed
+
+
+def _wechat_send(client, user_id, text, context_token, message_id):
+    for i, chunk in enumerate(wechat_ilink.split_text(text)):
+        client_id = hashlib.md5(
+            ("%s:%d" % (message_id, i)).encode("utf-8")
+        ).hexdigest()
+        client.send_text(
+            user_id, chunk, context_token=context_token, client_id=client_id
+        )
+
+
+def _wechat_handle_message(client, msg):
+    user_id = msg.get("from_user_id")
+    if not _wechat_allowed(user_id, client):
+        _wechat_log_event("拒绝未授权用户：" + str(user_id))
+        return
+    text = (msg.get("text") or "").strip()
+    if not text:
+        client.send_text(
+            user_id,
+            "目前只支持文字消息，请改用文字描述。",
+            context_token=msg.get("context_token"),
+        )
+        return
+    sid = _wechat_session_for(user_id)
+    started = int(time.time() * 1000)
+    status, raw = oc_request(
+        "POST",
+        "/session/" + quote(sid, safe="") + "/prompt_async",
+        {"parts": [{"type": "text", "text": text}]},
+        timeout=60,
+    )
+    if status >= 400:
+        raise RuntimeError("下发指令失败：HTTP %s %s" % (status, (raw or b"")[:200]))
+    deadline = started + WECHAT_REPLY_TIMEOUT_MS
+    while int(time.time() * 1000) < deadline:
+        time.sleep(max(1, WECHAT_CHECK_DELAY_MS // 1000))
+        try:
+            _approve_wechat_permissions(sid)
+        except Exception:
+            pass
+        done, result, error = _wechat_outcome(sid, started)
+        if done:
+            reply = result or ("处理失败：" + error)
+            _wechat_send(
+                client, user_id, reply, msg.get("context_token"),
+                msg.get("message_id", ""),
+            )
+            _wechat_log_event(
+                "回复 %s：%s" % (str(user_id)[:16], reply[:120])
+            )
+            return
+    _wechat_send(
+        client, user_id, "处理超时，请稍后重试。",
+        msg.get("context_token"), msg.get("message_id", ""),
+    )
+
+
+def _wechat_login_watch(qrcode, generation):
+    client = wechat_ilink.get_client()
+    deadline = time.time() + 480
+
+    def current():
+        with _WECHAT_LOCK:
+            return _WECHAT_LOGIN.get("generation") == generation
+
+    while time.time() < deadline and current():
+        try:
+            resp = client.get_qrcode_status(qrcode)
+        except Exception as exc:
+            with _WECHAT_LOCK:
+                if _WECHAT_LOGIN.get("generation") == generation:
+                    _WECHAT_LOGIN["error"] = str(exc)
+            time.sleep(2)
+            continue
+        if not current():
+            return
+        status = resp.get("status")
+        with _WECHAT_LOCK:
+            if status and _WECHAT_LOGIN.get("generation") == generation:
+                _WECHAT_LOGIN["status"] = status
+        if status == "confirmed":
+            try:
+                client.apply_login(resp)
+                with _WECHAT_LOCK:
+                    if _WECHAT_LOGIN.get("generation") == generation:
+                        _WECHAT_LOGIN["error"] = ""
+                _wechat_log_event("微信扫码绑定成功")
+            except Exception as exc:
+                with _WECHAT_LOCK:
+                    if _WECHAT_LOGIN.get("generation") == generation:
+                        _WECHAT_LOGIN["error"] = str(exc)
+            return
+        if status == "expired":
+            return
+        time.sleep(1)
+    with _WECHAT_LOCK:
+        if _WECHAT_LOGIN.get("generation") == generation:
+            _WECHAT_LOGIN["status"] = "expired"
+
+
+def _wechat_bridge_loop():
+    if not WECHAT_ILINK_ENABLED:
+        return
+    while True:
+        client = wechat_ilink.get_client()
+        if not client.logged_in:
+            time.sleep(30)
+            continue
+        try:
+            msgs = client.get_updates()
+            for msg in msgs:
+                try:
+                    _wechat_handle_message(client, msg)
+                except wechat_ilink.ILinkSessionExpired:
+                    client.mark_session_expired()
+                    raise
+                except Exception as exc:
+                    _wechat_log_event("处理消息失败：%s" % exc)
+                    try:
+                        client.send_text(
+                            msg.get("from_user_id"),
+                            "处理出错，请稍后重试。",
+                            context_token=msg.get("context_token"),
+                        )
+                    except Exception:
+                        pass
+            client.commit()
+        except wechat_ilink.ILinkSessionExpired:
+            client.mark_session_expired()
+            _wechat_log_event("微信登录态失效，请重新扫码")
+        except (wechat_ilink.ILinkTokenStale, wechat_ilink.ILinkTransportError) as exc:
+            _wechat_log_event("微信连接抖动：%s" % exc)
+            time.sleep(5)
+        except Exception as exc:
+            _wechat_log_event("微信桥接异常：%s" % exc)
+            time.sleep(10)
+
+
 class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -1543,6 +2199,125 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send_bytes(200, data, mime)
 
+    def _handle_wechat_status(self):
+        client = wechat_ilink.get_client()
+        info = client.status()
+        info["enabled"] = WECHAT_ILINK_ENABLED
+        info["login"] = dict(_WECHAT_LOGIN)
+        with _WECHAT_LOG_LOCK:
+            info["log"] = list(_WECHAT_LOG[-30:])
+        self._send_json(
+            200, json.dumps(info, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_wechat_qrstatus(self):
+        client = wechat_ilink.get_client()
+        qs = parse_qs(urlparse(self.path).query)
+        qrcode = (qs.get("qrcode") or [""])[0]
+        if qrcode and qrcode == _WECHAT_LOGIN.get("qrcode"):
+            info = dict(_WECHAT_LOGIN)
+        elif qrcode:
+            try:
+                info = client.get_qrcode_status(qrcode)
+            except Exception as exc:
+                info = {"status": "error", "error": str(exc)}
+        else:
+            info = dict(_WECHAT_LOGIN)
+        info["logged_in"] = client.logged_in
+        self._send_json(
+            200, json.dumps(info, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_wechat_qrimage(self):
+        qs = parse_qs(urlparse(self.path).query)
+        qrcode = (qs.get("qrcode") or [""])[0]
+        url = (qs.get("url") or [""])[0]
+        if not qrcode:
+            self._send_json(400, b'{"error":"qrcode required"}')
+            return
+        with _WECHAT_LOCK:
+            if qrcode == _WECHAT_LOGIN.get("qrcode") and _WECHAT_LOGIN.get("qrcode_url"):
+                url = _WECHAT_LOGIN["qrcode_url"]
+        if not url:
+            url = (
+                "https://liteapp.weixin.qq.com/q/7GiQu1?qrcode="
+                + quote(qrcode, safe="") + "&bot_type=3"
+            )
+        try:
+            buf = io.BytesIO()
+            segno.make(url, error="m").save(buf, kind="svg", scale=6, border=3)
+        except Exception as exc:
+            self._send_json(
+                500, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
+            )
+            return
+        self._send_bytes(200, buf.getvalue(), "image/svg+xml; charset=utf-8")
+
+    def _handle_wechat_login(self):
+        client = wechat_ilink.get_client()
+        try:
+            qr = client.get_qrcode()
+        except Exception as exc:
+            self._send_json(
+                500, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
+            )
+            return
+        with _WECHAT_LOCK:
+            _WECHAT_LOGIN["generation"] += 1
+            generation = _WECHAT_LOGIN["generation"]
+            _WECHAT_LOGIN.update({
+                "status": "waiting",
+                "qrcode": qr["qrcode"],
+                "qrcode_url": qr.get("qrcode_img_content", ""),
+                "error": "",
+            })
+        threading.Thread(
+            target=_wechat_login_watch, args=(qr["qrcode"], generation), daemon=True
+        ).start()
+        self._send_json(200, json.dumps(qr, ensure_ascii=False).encode("utf-8"))
+
+    def _handle_wechat_logout(self):
+        client = wechat_ilink.get_client()
+        client.clear_credentials()
+        with _WECHAT_LOCK:
+            _WECHAT_SESSIONS.clear()
+            _save_wechat_sessions(_WECHAT_SESSIONS)
+            _WECHAT_LOGIN["generation"] += 1
+            _WECHAT_LOGIN.update({
+                "status": "idle", "qrcode": "", "qrcode_url": "", "error": "",
+            })
+        self._send_json(200, b"{}")
+
+    def _handle_wechat_send(self):
+        body = self._read_json_body() or {}
+        text = str(body.get("text") or "").strip()
+        if not text:
+            self._send_json(400, b'{"error":"text required"}')
+            return
+        client = wechat_ilink.get_client()
+        if not client.logged_in:
+            self._send_json(400, b'{"error":"not logged in"}')
+            return
+        to = str(body.get("to_user_id") or client.ilink_user_id or "")
+        try:
+            resp = client.send_text(to, text)
+            self._send_json(
+                200,
+                json.dumps({"ok": True, "resp": resp}, ensure_ascii=False).encode("utf-8"),
+            )
+        except Exception as exc:
+            self._send_json(
+                500, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
+            )
+
+    def _handle_news(self):
+        qs = parse_qs(urlparse(self.path).query)
+        force = (qs.get("refresh") or [""])[0] in ("1", "true", "yes")
+        payload = _get_news(force=force)
+        self._send_json(
+            200, json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        )
+
     def _handle_knowledge_list(self):
         entries = _load_knowledge()
         self._send_json(
@@ -1614,6 +2389,398 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(
             200, json.dumps({"entry": target}, ensure_ascii=False).encode("utf-8")
         )
+
+    def _handle_articles_list(self):
+        with _ARTICLES_LOCK:
+            items = _load_articles()
+        self._send_json(
+            200, json.dumps({"items": items}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_article_create(self):
+        body = self._read_json_body() or {}
+        title = str(body.get("title") or "").strip()
+        content = str(body.get("content") or "")
+        if not title and not content.strip():
+            self._send_json(400, b'{"error":"title or content required"}')
+            return
+        with _ARTICLES_LOCK:
+            items = _load_articles()
+            article = {
+                "id": _new_article_id(),
+                "title": (title or content.strip().splitlines()[0][:120])[:200],
+                "summary": str(body.get("summary") or "").strip()[:400],
+                "content": content,
+                "source": (str(body.get("source") or "manual").strip() or "manual")[:60],
+                "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "updated": "",
+                "draftMediaId": "",
+                "draftPushedAt": "",
+            }
+            items.insert(0, article)
+            _save_articles(items)
+        self._send_json(
+            200, json.dumps({"article": article}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_article_update(self, aid):
+        body = self._read_json_body() or {}
+        with _ARTICLES_LOCK:
+            items = _load_articles()
+            target = None
+            for a in items:
+                if a.get("id") == aid:
+                    target = a
+                    break
+            if target is None:
+                self._send_json(404, b'{"error":"not found"}')
+                return
+            if "title" in body:
+                title = str(body.get("title") or "").strip()
+                if title:
+                    target["title"] = title[:200]
+            if "summary" in body:
+                target["summary"] = str(body.get("summary") or "").strip()[:400]
+            if "content" in body:
+                target["content"] = str(body.get("content") or "")
+            if "draftMediaId" in body:
+                target["draftMediaId"] = str(body.get("draftMediaId") or "")[:300]
+                if target["draftMediaId"]:
+                    target["draftPushedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            target["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            _save_articles(items)
+        self._send_json(
+            200, json.dumps({"article": target}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_article_delete(self, aid):
+        with _ARTICLES_LOCK:
+            items = _load_articles()
+            remaining = [a for a in items if a.get("id") != aid]
+            if len(remaining) == len(items):
+                self._send_json(404, b'{"error":"not found"}')
+                return
+            _save_articles(remaining)
+        self._send_json(200, b'{"ok":true}')
+
+    def _handle_bookshelf_list(self):
+        with _BOOKSHELF_LOCK:
+            items = _load_bookshelf()
+        self._send_json(
+            200, json.dumps({"items": items}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_bookshelf_add(self):
+        body = self._read_json_body() or {}
+        raw = str(body.get("path") or "")
+        path = self._directory_resolve(raw)
+        if not path or not os.path.isfile(path):
+            self._send_json(400, b'{"error":"invalid path"}')
+            return
+        name = os.path.basename(path)
+        if not name.lower().endswith(".txt"):
+            self._send_json(400, b'{"error":"only txt files can be added"}')
+            return
+        with _BOOKSHELF_LOCK:
+            items = _load_bookshelf()
+            for item in items:
+                if item["path"] == path:
+                    self._send_json(200, json.dumps(
+                        {"item": item, "duplicate": True}, ensure_ascii=False
+                    ).encode("utf-8"))
+                    return
+            try:
+                words, lines = _book_stats(path)
+            except OSError as exc:
+                self._send_json(400, json.dumps(
+                    {"error": str(exc)}, ensure_ascii=False
+                ).encode("utf-8"))
+                return
+            try:
+                index = _book_index(path)
+            except OSError:
+                index = None
+            item = {
+                "id": "book_" + time.strftime("%Y%m%d%H%M%S") + "_" + secrets.token_hex(4),
+                "path": path,
+                "name": str(body.get("name") or name).strip()[:200] or name,
+                "wordCount": words,
+                "lineCount": lines,
+                "index": index,
+                "added": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            items.insert(0, item)
+            _save_bookshelf(items)
+        self._send_json(
+            200, json.dumps({"item": item, "duplicate": False}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_bookshelf_delete(self, bid):
+        with _BOOKSHELF_LOCK:
+            items = _load_bookshelf()
+            kept = [b for b in items if b["id"] != bid]
+            if len(kept) == len(items):
+                self._send_json(404, b'{"error":"not found"}')
+                return
+            _save_bookshelf(kept)
+        self._send_json(200, b'{"ok":true}')
+
+    def _handle_bookshelf_read(self, bid):
+        with _BOOKSHELF_LOCK:
+            items = _load_bookshelf()
+            book = next((b for b in items if b["id"] == bid), None)
+            if not book:
+                self._send_json(404, b'{"error":"not found"}')
+                return
+            path = self._directory_resolve(book["path"])
+            if not path or not os.path.isfile(path):
+                self._send_json(400, b'{"error":"book file missing"}')
+                return
+            index = book.get("index")
+            if not isinstance(index, dict) or not index.get("lineOffsets"):
+                try:
+                    index = _book_index(path)
+                    book["index"] = index
+                    _save_bookshelf(items)
+                except OSError:
+                    index = {"lineOffsets": [], "chapters": []}
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read(8 * 1024 * 1024)
+        except OSError as exc:
+            self._send_json(400, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
+            return
+        payload = {
+            "name": book["name"],
+            "text": data.decode("utf-8", "ignore"),
+            "wordCount": book["wordCount"],
+            "truncated": os.path.getsize(path) > len(data),
+            "progress": book["progress"],
+            "index": index,
+        }
+        self._send_json(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+    def _handle_bookshelf_progress(self, bid):
+        body = self._read_json_body() or {}
+        try:
+            progress = max(0.0, min(1.0, float(body.get("progress") or 0)))
+        except (TypeError, ValueError):
+            self._send_json(400, b'{"error":"invalid progress"}')
+            return
+        with _BOOKSHELF_LOCK:
+            items = _load_bookshelf()
+            target = next((b for b in items if b["id"] == bid), None)
+            if not target:
+                self._send_json(404, b'{"error":"not found"}')
+                return
+            target["progress"] = progress
+            _save_bookshelf(items)
+        self._send_json(200, json.dumps({"progress": progress}, ensure_ascii=False).encode("utf-8"))
+
+    def _handle_memos_list(self):
+        with _MEMO_LOCK:
+            items = _load_memos()
+        self._send_json(
+            200, json.dumps({"items": items}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_memo_create(self):
+        body = self._read_json_body() or {}
+        mtype = str(body.get("type") or "text").strip()
+        if mtype not in MEMO_TYPES:
+            mtype = "text"
+        content = str(body.get("content") or "")
+        file_name = str(body.get("fileName") or "").strip()[:200]
+        if mtype == "text" and not content.strip() and not file_name:
+            self._send_json(400, b'{"error":"content required"}')
+            return
+        with _MEMO_LOCK:
+            items = _load_memos()
+            memo = {
+                "id": _new_memo_id(),
+                "type": mtype,
+                "title": str(body.get("title") or "").strip()[:200],
+                "content": content,
+                "fileName": file_name,
+                "mime": str(body.get("mime") or "").strip()[:120],
+                "size": 0,
+                "file": "",
+                "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "updated": "",
+            }
+            items.insert(0, memo)
+            _save_memos(items)
+        self._send_json(
+            200, json.dumps({"memo": memo}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_memo_upload(self):
+        body = self._read_json_body() or {}
+        mtype = str(body.get("type") or "text").strip()
+        if mtype not in MEMO_TYPES:
+            mtype = "file"
+        data_url = str(body.get("dataUrl") or "")
+        head, sep, payload = data_url.partition(",")
+        if not sep or ";base64" not in head:
+            self._send_json(400, b'{"error":"invalid file data"}')
+            return
+        try:
+            data = base64.b64decode(payload)
+        except Exception:
+            self._send_json(400, b'{"error":"invalid file data"}')
+            return
+        if not data:
+            self._send_json(400, b'{"error":"empty file"}')
+            return
+        if len(data) > MAX_MEMO_FILE_BYTES:
+            self._send_json(413, b'{"error":"file too large"}')
+            return
+        mime = str(body.get("mime") or "").strip()[:120]
+        if not mime:
+            mime = head[5:].split(";")[0] or "application/octet-stream"
+        prefix = {"image": "image/", "audio": "audio/", "video": "video/"}.get(mtype)
+        if prefix and not mime.startswith(prefix):
+            self._send_json(
+                400,
+                json.dumps(
+                    {"error": "文件类型与所选分类不符"}, ensure_ascii=False
+                ).encode("utf-8"),
+            )
+            return
+        original = str(body.get("fileName") or "").strip()
+        stem = _safe_stem(original or "memo")
+        ext = os.path.splitext(os.path.basename(original))[1].lower()
+        if not re.match(r"^\.[a-z0-9]{1,6}$", ext):
+            ext = mimetypes.guess_extension(mime) or ".bin"
+            if not re.match(r"^\.[a-z0-9]{1,6}$", ext):
+                ext = ".bin"
+        stored = "%s_%s_%s%s" % (
+            time.strftime("%Y%m%d_%H%M%S"),
+            secrets.token_hex(4),
+            stem[:40],
+            ext,
+        )
+        try:
+            os.makedirs(MEMO_UPLOAD_DIR, exist_ok=True)
+            with open(os.path.join(MEMO_UPLOAD_DIR, stored), "wb") as fh:
+                fh.write(data)
+        except OSError as exc:
+            self._send_json(
+                500,
+                json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"),
+            )
+            return
+        with _MEMO_LOCK:
+            items = _load_memos()
+            memo = {
+                "id": _new_memo_id(),
+                "type": mtype,
+                "title": str(body.get("title") or "").strip()[:200]
+                or (original or "备忘录")[:200],
+                "content": str(body.get("content") or "")[:100000],
+                "fileName": original[:200],
+                "mime": mime,
+                "size": len(data),
+                "file": stored,
+                "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "updated": "",
+            }
+            items.insert(0, memo)
+            _save_memos(items)
+        self._send_json(
+            200, json.dumps({"memo": memo}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_memo_delete(self, mid):
+        with _MEMO_LOCK:
+            items = _load_memos()
+            target = None
+            for m in items:
+                if m.get("id") == mid:
+                    target = m
+                    break
+            if target is None:
+                self._send_json(404, b'{"error":"not found"}')
+                return
+            _save_memos([m for m in items if m.get("id") != mid])
+        if target.get("file"):
+            path = _memo_file_path(target["file"])
+            if path:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        self._send_json(200, b'{"ok":true}')
+
+    def _handle_memo_media(self, mid):
+        with _MEMO_LOCK:
+            items = _load_memos()
+        memo = None
+        for m in items:
+            if m.get("id") == mid:
+                memo = m
+                break
+        if not memo or not memo.get("file"):
+            self._send_json(404, b'{"error":"not found"}')
+            return
+        path = _memo_file_path(memo["file"])
+        if not path or not os.path.isfile(path):
+            self._send_json(404, b'{"error":"file not found"}')
+            return
+        mime = (
+            memo.get("mime")
+            or mimetypes.guess_type(path)[0]
+            or "application/octet-stream"
+        )
+        size = os.path.getsize(path)
+        start, end = 0, size - 1
+        status = 200
+        range_header = (self.headers.get("Range") or "").strip()
+        match = re.match(r"^bytes=(\d*)-(\d*)$", range_header)
+        if match:
+            s, e = match.group(1), match.group(2)
+            if s:
+                start = int(s)
+                if e:
+                    end = int(e)
+            elif e:
+                start = max(0, size - int(e))
+            if start >= size or end < start:
+                self.send_response(416)
+                self.send_header("Content-Range", "bytes */%d" % size)
+                self.end_headers()
+                return
+            end = min(end, size - 1)
+            status = 206
+        length = end - start + 1
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        if status == 206:
+            self.send_header(
+                "Content-Range", "bytes %d-%d/%d" % (start, end, size)
+            )
+        self.send_header(
+            "Content-Disposition",
+            "inline; filename*=UTF-8''%s" % quote(memo.get("fileName") or "memo"),
+        )
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (OSError, BrokenPipeError):
+            pass
 
     def _handle_config_save(self):
         body = self._read_json_body() or {}
@@ -2307,8 +3474,37 @@ class Handler(BaseHTTPRequestHandler):
                     200, json.dumps(tasks, ensure_ascii=False).encode("utf-8")
                 )
                 return
+            if path == "/api/news":
+                self._handle_news()
+                return
+            if path == "/api/wechat/status":
+                self._handle_wechat_status()
+                return
+            if path == "/api/wechat/qrstatus":
+                self._handle_wechat_qrstatus()
+                return
+            if path == "/api/wechat/qrimage":
+                self._handle_wechat_qrimage()
+                return
             if path == "/api/knowledge":
                 self._handle_knowledge_list()
+                return
+            if path == "/api/memos":
+                self._handle_memos_list()
+                return
+            if path == "/api/articles":
+                self._handle_articles_list()
+                return
+            if path == "/api/bookshelf":
+                self._handle_bookshelf_list()
+                return
+            match = BOOKSHELF_SUB_RE.match(path)
+            if match and match.group(2) == "read":
+                self._handle_bookshelf_read(unquote(match.group(1)))
+                return
+            match = MEMO_MEDIA_RE.match(path)
+            if match:
+                self._handle_memo_media(unquote(match.group(1)))
                 return
             if path == "/api/skills":
                 self._handle_skills_list()
@@ -2347,6 +3543,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/directory":
                 self._serve_static("/directory.html")
                 return
+            if path == "/user":
+                self._serve_static("/user.html")
+                return
             match = MESSAGES_RE.match(path)
             if match:
                 sid = quote(match.group(1), safe="")
@@ -2379,6 +3578,15 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/scheduled-tasks":
                 self._handle_scheduled_task()
                 return
+            if path == "/api/wechat/login":
+                self._handle_wechat_login()
+                return
+            if path == "/api/wechat/logout":
+                self._handle_wechat_logout()
+                return
+            if path == "/api/wechat/send":
+                self._handle_wechat_send()
+                return
             match = TASK_RE.match(path)
             if match:
                 self._handle_scheduled_task(unquote(match.group(1)))
@@ -2390,9 +3598,29 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/knowledge":
                 self._handle_knowledge_create()
                 return
+            if path == "/api/memos":
+                self._handle_memo_create()
+                return
+            if path == "/api/articles":
+                self._handle_article_create()
+                return
+            if path == "/api/bookshelf":
+                self._handle_bookshelf_add()
+                return
+            match = BOOKSHELF_SUB_RE.match(path)
+            if match and match.group(2) == "progress":
+                self._handle_bookshelf_progress(unquote(match.group(1)))
+                return
+            if path == "/api/memos/upload":
+                self._handle_memo_upload()
+                return
             match = KNOWLEDGE_RE.match(path)
             if match:
                 self._handle_knowledge_update(unquote(match.group(1)))
+                return
+            match = ARTICLE_RE.match(path)
+            if match:
+                self._handle_article_update(unquote(match.group(1)))
                 return
             if path == "/api/settings/config":
                 self._handle_config_save()
@@ -2538,6 +3766,19 @@ class Handler(BaseHTTPRequestHandler):
                 eid = unquote(match.group(1))
                 self._handle_knowledge_delete(eid)
                 return
+            match = MEMO_RE.match(path)
+            if match:
+                mid = unquote(match.group(1))
+                self._handle_memo_delete(mid)
+                return
+            match = ARTICLE_RE.match(path)
+            if match:
+                self._handle_article_delete(unquote(match.group(1)))
+                return
+            match = BOOKSHELF_RE.match(path)
+            if match:
+                self._handle_bookshelf_delete(unquote(match.group(1)))
+                return
             match = TASK_RE.match(path)
             if match:
                 tid = unquote(match.group(1))
@@ -2559,6 +3800,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     threading.Thread(target=_scheduler_loop, daemon=True).start()
+    threading.Thread(target=_get_news, daemon=True).start()
+    threading.Thread(target=_wechat_bridge_loop, daemon=True).start()
     server = ThreadingHTTPServer((WEB_HOST, WEB_PORT), Handler)
     print("OpenCode Chat  ->  http://127.0.0.1:%d" % WEB_PORT)
     print("opencode server ->  %s" % OC_URL)

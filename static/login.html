@@ -84,7 +84,7 @@
           e.preventDefault();
           err.classList.remove('show');
           btn.disabled = true;
-          btn.textContent = '登录中…';
+          btn.innerHTML = '<span class="spin"></span> 登录中…';
 
           fetch('/api/login', {
             method: 'POST',

@@ -19,11 +19,19 @@
     }
   }
 
+  function barColor(theme) {
+    try {
+      var v = getComputedStyle(document.documentElement).getPropertyValue("--bar-color");
+      if (v && v.trim()) return v.trim();
+    } catch (e) {}
+    return theme === "dark" ? "#0d0f14" : "#ffffff";
+  }
+
   function apply(theme, persist) {
     theme = normalize(theme);
     document.documentElement.setAttribute("data-theme", theme);
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "dark" ? "#0d0f14" : "#ffffff");
+    if (meta) meta.setAttribute("content", barColor(theme));
     if (persist) {
       try { localStorage.setItem(KEY, theme); } catch (e) {}
     }

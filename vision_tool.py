@@ -27,9 +27,9 @@ DEFAULT_PROMPT = "请详细描述这张图片的内容；如果包含文字，�
 
 DEFAULT_CFG = {
     "enabled": True,
-    "base_url": "https://api.deepseek.com/v1",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
     "api_key": "",
-    "model": "deepseek-flash",
+    "model": "hy4-flash",
     "max_tokens": 1024,
     "timeout": 120,
     "prompt": DEFAULT_PROMPT,
@@ -160,7 +160,7 @@ def call_vision(image_bytes, mime, prompt, cfg=None):
     else:
         url = base + "/chat/completions"
     body = {
-        "model": cfg.get("model") or "deepseek-flash",
+        "model": cfg.get("model") or "hy4-flash",
         "messages": [
             {
                 "role": "user",
@@ -219,7 +219,7 @@ def call_chat(messages, model=None, max_tokens=1024, cfg=None, timeout=None):
     base = str(cfg.get("base_url") or "").rstrip("/")
     url = base if base.endswith("/chat/completions") else base + "/chat/completions"
     body = {
-        "model": model or cfg.get("model") or "deepseek-flash",
+        "model": model or cfg.get("model") or "hy4-flash",
         "messages": messages,
         "max_tokens": max_tokens or 1024,
         "stream": False,

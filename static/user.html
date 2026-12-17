@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>用户 · OpenCode Chat</title>
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/style.css?v=20261216d" />
+    <script src="/no-swipe.js?v=20261212b"></script>
+    <script src="/theme-sync.js?v=20261214a"></script>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('oc-theme');
+          if (!t) t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', t);
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="settings agent-page user-page">
+    <header class="topbar">
+      <a class="back-btn" href="/" title="返回聊天" onclick="location.replace('/');return false;">← 返回聊天</a>
+      <a class="brand" href="/" onclick="location.replace('/');return false;">opencode<span>chat</span></a>
+      <div class="topbar-title">用户</div>
+      <div class="spacer"></div>
+      <button class="link-btn" id="logout">退出登录</button>
+    </header>
+
+    <nav class="agent-tabs" id="user-tabs">
+      <button class="agent-tab active" data-tab="memo">📝 备忘录</button>
+      <button class="agent-tab" data-tab="bookshelf">📚 书架</button>
+      <button class="agent-tab" data-tab="pension">💰 退休金计算器</button>
+      <button class="agent-tab" data-tab="articles">📰 公众号文章</button>
+    </nav>
+
+    <main class="agent-main">
+      <section class="agent-panel" id="panel-memo">
+        <div class="task-list-head">
+          <span class="memo-count" id="memo-count"></span>
+          <div class="task-head-actions">
+            <button class="btn primary" id="memo-add">＋ 新增备忘录</button>
+          </div>
+        </div>
+        <div class="notice" id="notice"></div>
+        <div class="memo-list" id="memo-list">
+          <div class="loading-state">加载中…</div>
+        </div>
+      </section>
+
+      <section class="agent-panel" id="panel-bookshelf" hidden>
+        <div class="notice" id="book-notice"></div>
+        <div class="book-grid" id="book-list">
+          <div class="loading-state">加载中…</div>
+        </div>
+      </section>
+
+      <section class="agent-panel" id="panel-pension" hidden>
+        <form class="task-form pension-form" id="pension-form">
+          <h2>退休金计算器</h2>
+          <div class="pension-hint">
+            按企业职工基本养老金国家统一口径估算：<b>基本养老金 = 基础养老金 + 个人账户养老金（+ 过渡性养老金）</b>。结果为退休当年起始月估算，实际以社保经办机构核定为准。
+          </div>
+          <div class="default-grid">
+            <div class="field">
+              <label for="pension-age">退休年龄</label>
+              <select id="pension-age">
+                <option value="50">50 岁（计发月数 195）</option>
+                <option value="51">51 岁（计发月数 190）</option>
+                <option value="52">52 岁（计发月数 185）</option>
+                <option value="53">53 岁（计发月数 180）</option>
+                <option value="54">54 岁（计发月数 175）</option>
+                <option value="55">55 岁（计发月数 170）</option>
+                <option value="56">56 岁（计发月数 164）</option>
+                <option value="57">57 岁（计发月数 158）</option>
+                <option value="58">58 岁（计发月数 152）</option>
+                <option value="59">59 岁（计发月数 145）</option>
+                <option value="60" selected>60 岁（计发月数 139）</option>
+                <option value="61">61 岁（计发月数 132）</option>
+                <option value="62">62 岁（计发月数 125）</option>
+                <option value="63">63 岁（计发月数 117）</option>
+                <option value="64">64 岁（计发月数 109）</option>
+                <option value="65">65 岁（计发月数 101）</option>
+                <option value="66">66 岁（计发月数 93）</option>
+                <option value="67">67 岁（计发月数 84）</option>
+                <option value="68">68 岁（计发月数 75）</option>
+                <option value="69">69 岁（计发月数 65）</option>
+                <option value="70">70 岁（计发月数 56）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pension-base">退休上年度养老金计发基数（元/月）</label>
+              <input type="number" id="pension-base" min="0" step="1" value="8000" />
+            </div>
+            <div class="field">
+              <label for="pension-index">本人平均缴费指数（0.6–3）</label>
+              <input type="number" id="pension-index" min="0.01" step="0.01" value="1" />
+            </div>
+            <div class="field">
+              <label for="pension-years">累计缴费年限（含视同，年）</label>
+              <input type="number" id="pension-years" min="0" step="0.25" value="30" />
+            </div>
+            <div class="field">
+              <label for="pension-account">个人账户累计储存额（元）</label>
+              <input type="number" id="pension-account" min="0" step="1000" value="120000" />
+            </div>
+            <div class="field">
+              <label for="pension-visible-years">其中：视同缴费年限（年，无则填 0）</label>
+              <input type="number" id="pension-visible-years" min="0" step="0.25" value="0" />
+            </div>
+            <div class="field">
+              <label for="pension-rate">过渡系数（%/年，默认 1.2）</label>
+              <input type="number" id="pension-rate" min="0" step="0.1" value="1.2" />
+            </div>
+          </div>
+          <div class="task-form-actions">
+            <button class="btn primary" type="submit">计算退休金</button>
+            <button class="btn" type="button" id="pension-reset">恢复预设</button>
+          </div>
+          <div class="task-error" id="pension-error" hidden></div>
+        </form>
+
+        <div class="pension-result" id="pension-result" hidden>
+          <div class="pension-total">
+            <div class="pension-total-label">预估月基本养老金</div>
+            <div class="pension-total-value" id="pension-monthly">¥0</div>
+            <div class="pension-year" id="pension-yearly">约 ¥0 / 年</div>
+          </div>
+          <div class="pension-breakdown">
+            <div class="pension-row"><span>基础养老金</span><strong id="pension-basic">¥0</strong></div>
+            <div class="pension-row"><span>个人账户养老金</span><strong id="pension-account-monthly">¥0</strong></div>
+            <div class="pension-row" id="pension-transition-row" hidden><span>过渡性养老金</span><strong id="pension-transition">¥0</strong></div>
+            <div class="pension-row pension-row-muted"><span>个人账户计发月数</span><span id="pension-months">139</span></div>
+          </div>
+          <div class="pension-note" id="pension-note"></div>
+        </div>
+      </section>
+
+      <section class="agent-panel" id="panel-articles" hidden>
+        <div class="notice" id="article-notice"></div>
+        <div class="task-list-head">
+          <span class="memo-count" id="article-count"></span>
+        </div>
+        <div class="article-list" id="article-list">
+          <div class="loading-state">加载中…</div>
+        </div>
+      </section>
+    </main>
+
+    <div id="memo-modal" class="task-modal" hidden>
+      <div class="task-modal-backdrop" id="memo-modal-backdrop"></div>
+      <div class="task-modal-card" role="dialog" aria-modal="true" aria-labelledby="memo-modal-title">
+        <div class="task-modal-head">
+          <h2 id="memo-modal-title">新增备忘录</h2>
+          <button class="task-modal-close" id="memo-modal-close" type="button" title="关闭">×</button>
+        </div>
+        <form class="task-form" id="memo-form">
+          <div class="memo-type-tabs" id="memo-type-tabs">
+            <button type="button" class="memo-type active" data-type="text">✏️ 文字</button>
+            <button type="button" class="memo-type" data-type="audio">🎤 语音</button>
+            <button type="button" class="memo-type" data-type="image">🖼️ 图片</button>
+            <button type="button" class="memo-type" data-type="video">🎬 视频</button>
+          </div>
+
+          <div class="field">
+            <label for="memo-title">标题（选填）</label>
+            <input type="text" id="memo-title" maxlength="80" placeholder="给这条备忘起个名字" />
+          </div>
+
+          <div class="memo-pane" data-pane="text">
+            <div class="field">
+              <label for="memo-text">文字内容</label>
+              <textarea id="memo-text" rows="6" placeholder="写点什么…"></textarea>
+            </div>
+            <div class="field">
+              <label>或上传文本文件（txt / md / json / 代码文件…）</label>
+              <input type="file" id="memo-text-file" accept=".txt,.md,.markdown,.json,.log,.csv,.xml,.yaml,.yml,.toml,.ini,.py,.js,.ts,.jsx,.tsx,.html,.css,.sql,text/*,application/json" />
+              <div class="memo-file-info" id="memo-text-file-info"></div>
+            </div>
+          </div>
+
+          <div class="memo-pane" data-pane="audio" hidden>
+            <div class="memo-record-row">
+              <button type="button" class="btn" id="memo-rec">● 开始录音</button>
+              <span class="memo-record-time" id="memo-rec-time">00:00</span>
+            </div>
+            <div class="memo-record-hint">录音需要麦克风权限；也可以直接上传音频文件。</div>
+            <div class="field">
+              <label>或上传音频文件</label>
+              <input type="file" id="memo-audio-file" accept="audio/*" />
+              <audio id="memo-audio-preview" class="memo-preview-media" controls hidden></audio>
+              <div class="memo-file-info" id="memo-audio-file-info"></div>
+            </div>
+          </div>
+
+          <div class="memo-pane" data-pane="image" hidden>
+            <div class="field">
+              <label>选择图片</label>
+              <input type="file" id="memo-image-file" accept="image/*" />
+              <img id="memo-image-preview" class="memo-image-preview" alt="预览" hidden />
+              <div class="memo-file-info" id="memo-image-file-info"></div>
+            </div>
+          </div>
+
+          <div class="memo-pane" data-pane="video" hidden>
+            <div class="field">
+              <label>选择视频</label>
+              <input type="file" id="memo-video-file" accept="video/*" />
+              <video id="memo-video-preview" class="memo-video-preview" controls hidden></video>
+              <div class="memo-file-info" id="memo-video-file-info"></div>
+            </div>
+          </div>
+
+          <div class="task-form-actions">
+            <button class="btn primary" type="submit" id="memo-submit">保存</button>
+            <button class="btn" type="button" id="memo-cancel">取消</button>
+          </div>
+          <div class="task-error" id="memo-error" hidden></div>
+        </form>
+      </div>
+    </div>
+
+    <script src="/user.js?v=20261216b"></script>
+  </body>
+</html>

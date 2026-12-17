@@ -47,7 +47,7 @@
         </div>
         <div class="card-body">
           <div class="kb-list" id="kb-list">
-            <div class="empty">加载中…</div>
+            <div class="loading-state">加载中…</div>
           </div>
           <div class="kb-form" id="kb-form" hidden>
             <div class="form-grid">
@@ -162,6 +162,7 @@
         }
 
         function loadKnowledge() {
+          $("kb-list").innerHTML = '<div class="loading-state">加载中…</div>';
           return api("/api/knowledge")
             .then(function (d) { renderKnowledge(d.entries || []); })
             .catch(function (e) {

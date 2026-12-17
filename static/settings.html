@@ -8,7 +8,7 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="/style.css?v=20261210a" />
+    <link rel="stylesheet" href="/style.css?v=20261213c" />
     <script src="/no-swipe.js?v=20261210a"></script>
     <script src="/theme-sync.js?v=20261212a"></script>
     <script>
@@ -63,7 +63,7 @@
         </div>
         <div class="card-body">
           <div class="providers" id="providers">
-            <div class="empty">加载中…</div>
+            <div class="loading-state">加载中…</div>
           </div>
         </div>
       </section>
@@ -105,7 +105,7 @@
         </div>
         <div class="card-body">
           <div class="cprov-list" id="cprov-list">
-            <div class="empty">加载中…</div>
+            <div class="loading-state">加载中…</div>
           </div>
           <div class="cprov-form" id="cprov-form">
             <div class="form-grid">
@@ -231,6 +231,30 @@
             <div class="spacer"></div>
             <button class="btn danger" id="restart-oc">重启 opencode 服务</button>
           </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>微信绑定（个人号）</h2>
+          <span class="sub" id="wechat-status-text"><span class="spin"></span> 检查中…</span>
+          <div class="spacer"></div>
+          <button class="btn" id="wechat-refresh">刷新状态</button>
+          <button class="btn danger" id="wechat-unbind" hidden>解绑</button>
+        </div>
+        <div class="card-body">
+          <p class="hint-line">
+            通过微信官方 ClawBot 通道，把微信消息转发给 agent。需在手机微信「我 → 设置 → 插件 → 微信 ClawBot」中扫码授权。目前仅支持文字、单聊，且对方发消息后 24 小时内可回复。
+          </p>
+          <div class="wechat-qr" id="wechat-qr" hidden>
+            <img id="wechat-qr-img" alt="微信扫码二维码" />
+            <div class="wechat-qr-tip" id="wechat-qr-tip">请用手机微信扫码，并在手机上确认</div>
+          </div>
+          <div class="actions" style="margin-top:12px">
+            <button class="btn primary" id="wechat-bind">生成二维码并绑定</button>
+            <span class="save-state" id="wechat-msg"></span>
+          </div>
+          <pre class="wechat-log" id="wechat-log" hidden></pre>
         </div>
       </section>
     </div>
@@ -675,6 +699,8 @@
 
         function load()
  {
+          $("providers").innerHTML = '<div class="loading-state">加载中…</div>';
+          $("cprov-list").innerHTML = '<div class="loading-state">加载中…</div>';
           api("/api/settings")
             .then(function (d) {
               state.settings = d.settings || state.settings;
@@ -705,7 +731,7 @@
         function persistDefault() {
           state.settings.default_model = readDefaultFromDom();
           var st = $("default-save-state");
-          st.textContent = "保存中…";
+          st.innerHTML = '<span class="spin"></span> 保存中…';
           return api("/api/settings", "POST", state.settings)
             .then(function () {
               updateDefaultNote();
@@ -775,7 +801,7 @@
           if (!window.confirm("确定重启 opencode 服务？正在进行的请求可能被中断。")) return;
           var btn = $("restart-oc");
           btn.disabled = true;
-          btn.textContent = "重启中…";
+          btn.innerHTML = '<span class="spin"></span> 重启中…';
           api("/api/settings/restart", "POST", {})
             .then(function (d) {
               notify(d.message || "正在重启 opencode…");
@@ -810,7 +836,7 @@
         $("test-ir").addEventListener("click", function () {
           var btn = this;
           btn.disabled = true;
-          $("ir-result").textContent = "测试中…（会调用视觉模型）";
+          $("ir-result").innerHTML = '<span class="spin"></span> 测试中…（会调用视觉模型）';
           saveImageRecognition()
             .then(function () {
               return api("/api/tools/image-recognize/test", "POST", {});
@@ -845,7 +871,7 @@
           if (!window.confirm("注册 MCP 并重启 opencode 服务？正在进行的请求可能被中断。")) return;
           var btn = this;
           btn.disabled = true;
-          btn.textContent = "重启中…";
+          btn.innerHTML = '<span class="spin"></span> 重启中…';
           api("/api/tools/register", "POST", { restart: true })
             .then(function (d) {
               notify(d.message || "正在注册并重启…");
@@ -869,6 +895,109 @@
             .then(function () { location.replace("/login"); })
             .catch(function () { location.replace("/login"); });
         });
+
+        (function () {
+          var pollTimer = null;
+          var qrShown = "";
+
+          function setMsg(text, isErr) {
+            var el = $("wechat-msg");
+            el.textContent = text || "";
+            el.style.color = isErr ? "var(--red)" : "var(--green)";
+          }
+
+          function stopPolling() {
+            if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+          }
+
+          function statusLabel(d) {
+            if (!d.enabled) return "功能未启用";
+            if (d.logged_in) return "已绑定：" + (d.ilink_user_id || "微信账号");
+            if (d.session_expired) return "登录已失效，请重新绑定";
+            var s = d.login && d.login.status;
+            if (s === "waiting") return "等待扫码…";
+            if (s === "scaned" || s === "scaned_but_redirect") return "已扫码，请在手机上确认";
+            if (s === "confirmed") return "绑定成功";
+            if (s === "expired" || s === "verify_code_blocked") return "二维码已失效，请重新生成";
+            return "未绑定";
+          }
+
+          function render(d) {
+            $("wechat-status-text").textContent = statusLabel(d);
+            $("wechat-unbind").hidden = !d.logged_in;
+            $("wechat-bind").textContent = d.logged_in ? "重新绑定" : "生成二维码并绑定";
+            var login = d.login || {};
+            var box = $("wechat-qr");
+            var waiting = login.qrcode &&
+              ["waiting", "scaned", "scaned_but_redirect"].indexOf(login.status) >= 0;
+            if (waiting) {
+              if (qrShown !== login.qrcode) {
+                qrShown = login.qrcode;
+                $("wechat-qr-img").src = "/api/wechat/qrimage?qrcode=" +
+                  encodeURIComponent(login.qrcode) + "&t=" + Date.now();
+              }
+              box.hidden = false;
+              $("wechat-qr-tip").textContent = login.status === "scaned"
+                ? "已扫码，请在手机上确认…" : "请用手机微信扫码，并在手机上确认";
+            } else {
+              box.hidden = true;
+              qrShown = "";
+            }
+            if (login.error) setMsg(login.error, true);
+            else if (login.status === "confirmed" || d.logged_in) {
+              setMsg("已绑定，可直接在微信里发消息给 agent", false);
+            }
+            var log = d.log || [];
+            var logBox = $("wechat-log");
+            logBox.hidden = !log.length;
+            logBox.textContent = log.map(function (x) {
+              return x.at + "  " + x.message;
+            }).join("\n");
+            if (waiting) {
+              if (!pollTimer) pollTimer = setInterval(loadWechat, 1500);
+            } else {
+              stopPolling();
+            }
+          }
+
+          function loadWechat() {
+            return api("/api/wechat/status").then(render).catch(function (e) {
+              setMsg("读取状态失败：" + e.message, true);
+            });
+          }
+
+          $("wechat-refresh").addEventListener("click", loadWechat);
+          $("wechat-bind").addEventListener("click", function () {
+            var btn = this;
+            btn.disabled = true;
+            setMsg("正在生成二维码…", false);
+            api("/api/wechat/login", "POST", {})
+              .then(function (qr) {
+                qrShown = "";
+                $("wechat-qr-img").src = "/api/wechat/qrimage?qrcode=" +
+                  encodeURIComponent(qr.qrcode) + "&t=" + Date.now();
+                $("wechat-qr").hidden = false;
+                $("wechat-qr-tip").textContent = "请用手机微信扫码，并在手机上确认";
+                setMsg("二维码已生成，有效期约 8 分钟", false);
+                return loadWechat();
+              })
+              .catch(function (e) { setMsg("生成失败：" + e.message, true); })
+              .then(function () { btn.disabled = false; });
+          });
+          $("wechat-unbind").addEventListener("click", function () {
+            if (!window.confirm("解绑微信？当前会话映射会一并清除。")) return;
+            var btn = this;
+            btn.disabled = true;
+            stopPolling();
+            $("wechat-qr").hidden = true;
+            api("/api/wechat/logout", "POST", {})
+              .then(function () { setMsg("已解绑", false); return loadWechat(); })
+              .catch(function (e) { setMsg("解绑失败：" + e.message, true); })
+              .then(function () { btn.disabled = false; });
+          });
+
+          loadWechat();
+        })();
 
         load();
       })();
