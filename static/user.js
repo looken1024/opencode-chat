@@ -1127,8 +1127,6 @@
       content.style.transform = "scale(" + bkZoom + ")";
       content.style.width = (100 / bkZoom) + "%";
     }
-    var label = $("bk-zoom-label");
-    if (label) label.textContent = Math.round(bkZoom * 100) + "%";
   }
 
   function bkSetZoom(value) {
@@ -1136,31 +1134,77 @@
     bkApplyZoom();
   }
 
-  function bkRenderNode(node) {
-    var kids = node.children || [];
-    var enriched = node.status === "expanded" ? " enriched" : "";
-    if (!kids.length) {
-      return '<div class="bk-leaf-card' + enriched + '">' +
-        '<div class="bk-leaf-title">' + esc(node.title || "知识点") + "</div>" +
-        '<div class="bk-leaf-summary">' + esc(node.summary || "") + "</div>" +
-        (node.analysis ? '<div class="bk-leaf-analysis">' + esc(node.analysis) + "</div>" : "") +
-        "</div>";
+  function bkCollect(root) {
+    var nodes = [];
+    var edges = [];
+    var leaf = 0;
+    function walk(node, depth, parent) {
+      var item = { node: node, x: depth * 200 + 20, y: 0, parent: parent };
+      nodes.push(item);
+      var kids = node.children || [];
+      if (!kids.length) {
+        item.y = leaf * 58 + 34;
+        leaf += 1;
+      } else {
+        var ys = [];
+        kids.forEach(function (k) {
+          var child = walk(k, depth + 1, item);
+          ys.push(child.y);
+          edges.push({ from: item, to: child });
+        });
+        item.y = ys.reduce(function (a, b) { return a + b; }, 0) / ys.length;
+      }
+      return item;
     }
-    var html =
-      '<div class="bk-group' + enriched + '">' +
-        '<div class="bk-group-title">' + esc(node.title || "") + "</div>" +
-        (node.summary ? '<div class="bk-group-summary">' + esc(node.summary) + "</div>" : "");
-    html += '<div class="bk-group-children">';
-    kids.forEach(function (child) { html += bkRenderNode(child); });
-    html += "</div></div>";
-    return html;
+    walk(root || {}, 0, null);
+    return { nodes: nodes, edges: edges, height: Math.max(leaf * 58 + 70, 320) };
+  }
+
+  function bkLeafNodes(node, out) {
+    if (!node) return out;
+    var kids = node.children || [];
+    if (!kids.length) out.push(node);
+    else kids.forEach(function (child) { bkLeafNodes(child, out); });
+    return out;
+  }
+
+  function bkLeafCard(node) {
+    var enriched = node.status === "expanded" ? " enriched" : "";
+    return '<div class="bk-leaf-card' + enriched + '">' +
+      '<div class="bk-leaf-title">' + esc(node.title || "知识点") + "</div>" +
+      '<div class="bk-leaf-summary">' + esc(node.summary || "") + "</div>" +
+      (node.analysis ? '<div class="bk-leaf-analysis">' + esc(node.analysis) + "</div>" : "") +
+      "</div>";
   }
 
   function bkRenderMap() {
     var wrap = $("bl-map-canvas-wrap");
     if (!wrap || !bkTree) return;
+    var layout = bkCollect(bkTree);
+    var width = 0;
+    layout.nodes.forEach(function (n) { width = Math.max(width, n.x + 190); });
+    var svg = '<svg class="bl-map-canvas" width="' + (width + 20) + '" height="' +
+      layout.height + '" xmlns="http://www.w3.org/2000/svg">';
+    layout.edges.forEach(function (e) {
+      svg += '<path class="bl-edge" d="M' + (e.from.x + 170) + "," + e.from.y +
+        " C" + (e.from.x + 185) + "," + e.from.y + " " + (e.to.x - 15) + "," +
+        e.to.y + " " + e.to.x + "," + e.to.y + '"/>';
+    });
+    layout.nodes.forEach(function (n) {
+      var cls = "bl-node";
+      if (n.node.status === "expanded") cls += " enriched";
+      var label = String(n.node.title || "").slice(0, 14);
+      svg += '<g class="' + cls + '">' +
+        '<rect x="' + n.x + '" y="' + (n.y - 19) + '" width="170" height="38" rx="6"/>' +
+        '<text x="' + (n.x + 10) + '" y="' + (n.y + 4) + '">' + esc(label) + "</text></g>";
+    });
+    svg += "</svg>";
+    var leaves = bkLeafNodes(bkTree, []);
+    var cards = '<div class="bk-leaf-cards">';
+    leaves.forEach(function (leaf) { cards += bkLeafCard(leaf); });
+    cards += "</div>";
     wrap.innerHTML = '<div class="bk-zoom-content" id="bk-zoom-content">' +
-      bkRenderNode(bkTree) + "</div>";
+      svg + cards + "</div>";
     bkApplyZoom();
   }
 
@@ -1183,14 +1227,38 @@
       if (item) bkOpen(item.getAttribute("data-slug"));
     });
   }
-  var bkZoomIn = $("bk-zoom-in");
-  if (bkZoomIn) bkZoomIn.addEventListener("click", function () { bkSetZoom(bkZoom + 0.1); });
-  var bkZoomOut = $("bk-zoom-out");
-  if (bkZoomOut) bkZoomOut.addEventListener("click", function () { bkSetZoom(bkZoom - 0.1); });
-  var bkZoomReset = $("bk-zoom-reset");
-  if (bkZoomReset) bkZoomReset.addEventListener("click", function () { bkSetZoom(1); });
   var bkCanvasWrap = $("bl-map-canvas-wrap");
   if (bkCanvasWrap) {
+    var bkTouch = { distance: 0, zoom: 1, x: 0, y: 0, left: 0, top: 0 };
+    function bkTouchDistance(touches) {
+      var dx = touches[0].clientX - touches[1].clientX;
+      var dy = touches[0].clientY - touches[1].clientY;
+      return Math.sqrt(dx * dx + dy * dy);
+    }
+    bkCanvasWrap.addEventListener("touchstart", function (e) {
+      if (e.touches.length === 2) {
+        bkTouch.distance = bkTouchDistance(e.touches);
+        bkTouch.zoom = bkZoom;
+      } else if (e.touches.length === 1) {
+        bkTouch.x = e.touches[0].clientX;
+        bkTouch.y = e.touches[0].clientY;
+        bkTouch.left = bkCanvasWrap.scrollLeft;
+        bkTouch.top = bkCanvasWrap.scrollTop;
+      }
+    }, { passive: true });
+    bkCanvasWrap.addEventListener("touchmove", function (e) {
+      if (e.touches.length === 2 && bkTouch.distance > 0) {
+        e.preventDefault();
+        bkSetZoom(bkTouch.zoom * bkTouchDistance(e.touches) / bkTouch.distance);
+      } else if (e.touches.length === 1 && bkTouch.distance === 0) {
+        e.preventDefault();
+        bkCanvasWrap.scrollLeft = bkTouch.left - (e.touches[0].clientX - bkTouch.x);
+        bkCanvasWrap.scrollTop = bkTouch.top - (e.touches[0].clientY - bkTouch.y);
+      }
+    }, { passive: false });
+    bkCanvasWrap.addEventListener("touchend", function (e) {
+      if (e.touches.length < 2) bkTouch.distance = 0;
+    }, { passive: true });
     bkCanvasWrap.addEventListener("wheel", function (e) {
       if (!e.ctrlKey) return;
       e.preventDefault();

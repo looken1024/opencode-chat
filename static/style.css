@@ -3994,3 +3994,11 @@ body.settings .pension-form .field label { margin-bottom: 10px; }
   margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border);
   font-size: 12px; line-height: 1.7; color: var(--text-2); white-space: pre-wrap;
 }
+
+
+/* 知识脑图 + 知识点卡片 */
+.bl-map-canvas-wrap { touch-action: none; }
+.bk-leaf-cards {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px; margin-top: 16px;
+}
