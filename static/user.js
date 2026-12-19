@@ -1108,146 +1108,60 @@
 
   function bkOpen(slug) {
     var wrap = $("bl-map-canvas-wrap");
-    if (wrap) wrap.innerHTML = '<div class="loading-state">加载知识地图…</div>';
+    if (wrap) wrap.innerHTML = '<div class="loading-state">加载知识框架…</div>';
     api("/api/bookmap/tree?slug=" + encodeURIComponent(slug), "GET").then(function (d) {
       bkSlug = slug;
       bkTree = d.root || {};
-      bkSelectedId = "root";
       bkLoadList();
       bkRenderMap();
-      bkRenderDetail();
     }).catch(function (e) {
       blNotify("加载失败：" + e.message, true);
     });
   }
 
-  function bkCreate() {
-    var book = $("bl-map-book").value.trim();
-    var author = $("bl-map-author").value.trim();
-    if (!book) { blNotify("请输入书名。", true); return; }
-    blNotify("正在生成知识骨架…");
-    api("/api/bookmap/create", "POST", { book: book, author: author }).then(function (d) {
-      $("bl-map-book").value = "";
-      $("bl-map-author").value = "";
-      bkOpen(d.slug);
-    }).catch(function (e) {
-      blNotify("生成失败：" + e.message, true);
-    });
+  var bkZoom = 1;
+
+  function bkApplyZoom() {
+    var content = $("bk-zoom-content");
+    if (content) {
+      content.style.transform = "scale(" + bkZoom + ")";
+      content.style.width = (100 / bkZoom) + "%";
+    }
+    var label = $("bk-zoom-label");
+    if (label) label.textContent = Math.round(bkZoom * 100) + "%";
   }
 
-  function bkCollect(root) {
-    var nodes = [];
-    var edges = [];
-    var leaf = 0;
-    function walk(node, depth, parent) {
-      var item = { node: node, x: depth * 200 + 20, y: 0, parent: parent };
-      nodes.push(item);
-      var kids = node.children || [];
-      if (!kids.length) {
-        item.y = leaf * 58 + 34;
-        leaf += 1;
-      } else {
-        var ys = [];
-        kids.forEach(function (k) {
-          var child = walk(k, depth + 1, item);
-          ys.push(child.y);
-          edges.push({ from: item, to: child });
-        });
-        item.y = ys.reduce(function (a, b) { return a + b; }, 0) / ys.length;
-      }
-      return item;
+  function bkSetZoom(value) {
+    bkZoom = Math.min(2.5, Math.max(0.5, value));
+    bkApplyZoom();
+  }
+
+  function bkRenderNode(node) {
+    var kids = node.children || [];
+    var enriched = node.status === "expanded" ? " enriched" : "";
+    if (!kids.length) {
+      return '<div class="bk-leaf-card' + enriched + '">' +
+        '<div class="bk-leaf-title">' + esc(node.title || "知识点") + "</div>" +
+        '<div class="bk-leaf-summary">' + esc(node.summary || "") + "</div>" +
+        (node.analysis ? '<div class="bk-leaf-analysis">' + esc(node.analysis) + "</div>" : "") +
+        "</div>";
     }
-    walk(root || {}, 0, null);
-    return { nodes: nodes, edges: edges, height: Math.max(leaf * 58 + 70, 320) };
+    var html =
+      '<div class="bk-group' + enriched + '">' +
+        '<div class="bk-group-title">' + esc(node.title || "") + "</div>" +
+        (node.summary ? '<div class="bk-group-summary">' + esc(node.summary) + "</div>" : "");
+    html += '<div class="bk-group-children">';
+    kids.forEach(function (child) { html += bkRenderNode(child); });
+    html += "</div></div>";
+    return html;
   }
 
   function bkRenderMap() {
     var wrap = $("bl-map-canvas-wrap");
     if (!wrap || !bkTree) return;
-    var layout = bkCollect(bkTree);
-    var width = 0;
-    layout.nodes.forEach(function (n) { width = Math.max(width, n.x + 190); });
-    var svg = '<svg class="bl-map-canvas" width="' + (width + 20) + '" height="' +
-      layout.height + '" xmlns="http://www.w3.org/2000/svg">';
-    layout.edges.forEach(function (e) {
-      svg += '<path class="bl-edge" d="M' + (e.from.x + 170) + "," + e.from.y +
-        " C" + (e.from.x + 185) + "," + e.from.y + " " + (e.to.x - 15) + "," +
-        e.to.y + " " + e.to.x + "," + e.to.y + '"/>';
-    });
-    layout.nodes.forEach(function (n) {
-      var cls = "bl-node";
-      if (String(n.node.id || "") === bkSelectedId) cls += " selected";
-      if (n.node.status === "expanded") cls += " enriched";
-      var label = String(n.node.title || "").slice(0, 14);
-      svg += '<g class="' + cls + '" data-id="' + esc(n.node.id || "") + '">' +
-        '<rect x="' + n.x + '" y="' + (n.y - 19) + '" width="170" height="38" rx="6"/>' +
-        '<text x="' + (n.x + 10) + '" y="' + (n.y + 4) + '">' + esc(label) + "</text></g>";
-    });
-    svg += "</svg>";
-    wrap.innerHTML = svg;
-  }
-
-  function bkFind(root, id) {
-    if (!root) return null;
-    if (String(root.id || "") === String(id)) return root;
-    var kids = root.children || [];
-    for (var i = 0; i < kids.length; i++) {
-      var found = bkFind(kids[i], id);
-      if (found) return found;
-    }
-    return null;
-  }
-
-  function bkRenderDetail() {
-    var box = $("bl-map-detail");
-    if (!box || !bkTree) return;
-    var node = bkFind(bkTree, bkSelectedId) || bkTree;
-    var html =
-      '<div class="bl-detail-card">' +
-        '<div class="bl-detail-title">' + esc(node.title || "") + "</div>" +
-        '<div class="bl-detail-summary">' + esc(node.summary || "暂无概述") + "</div>" +
-        '<div class="bl-detail-label">深入问题</div>' +
-        '<button class="btn mini" type="button" id="bk-ask">生成深入问题</button>';
-    var questions = node.questions || [];
-    if (questions.length) {
-      html += '<div class="bl-detail-label">选择一个问题继续分析</div>';
-      questions.forEach(function (q) {
-        html += '<button class="bl-question" type="button" data-qid="' + esc(q.id) +
-          '" data-qtext="' + esc(q.text) + '">' + esc(q.text) + "</button>";
-      });
-    }
-    if (node.analysis) {
-      html += '<div class="bl-detail-label">深入分析</div><div class="bl-analysis">' +
-        esc(node.analysis) + "</div>";
-    }
-    html += "</div>";
-    box.innerHTML = html;
-  }
-
-  function bkAsk() {
-    if (!bkSlug || !bkSelectedId) return;
-    api("/api/bookmap/select", "POST", { slug: bkSlug, nodeId: bkSelectedId }).then(function (d) {
-      var node = bkFind(bkTree, bkSelectedId);
-      if (node) node.questions = d.questions || [];
-      bkRenderDetail();
-    }).catch(function (e) {
-      blNotify("生成问题失败：" + e.message, true);
-    });
-  }
-
-  function bkAnalyze(qid, qtext) {
-    if (!bkSlug || !bkSelectedId) return;
-    blNotify("正在深入分析…");
-    api("/api/bookmap/analyze", "POST", {
-      slug: bkSlug, nodeId: bkSelectedId, questionId: qid, questionText: qtext,
-    }).then(function (d) {
-      bkTree = d.root || bkTree;
-      bkRenderMap();
-      bkRenderDetail();
-      blNotify("知识体系已更新并持久化");
-    }).catch(function (e) {
-      blNotify("分析失败：" + e.message, true);
-    });
+    wrap.innerHTML = '<div class="bk-zoom-content" id="bk-zoom-content">' +
+      bkRenderNode(bkTree) + "</div>";
+    bkApplyZoom();
   }
 
   var blModeTabs = $("bl-mode-tabs");
@@ -1262,8 +1176,6 @@
   }
   var bkRefresh = $("bl-map-refresh");
   if (bkRefresh) bkRefresh.addEventListener("click", bkLoadList);
-  var bkCreateBtn = $("bl-map-create");
-  if (bkCreateBtn) bkCreateBtn.addEventListener("click", bkCreate);
   var bkListEl = $("bl-map-list");
   if (bkListEl) {
     bkListEl.addEventListener("click", function (e) {
@@ -1271,23 +1183,19 @@
       if (item) bkOpen(item.getAttribute("data-slug"));
     });
   }
+  var bkZoomIn = $("bk-zoom-in");
+  if (bkZoomIn) bkZoomIn.addEventListener("click", function () { bkSetZoom(bkZoom + 0.1); });
+  var bkZoomOut = $("bk-zoom-out");
+  if (bkZoomOut) bkZoomOut.addEventListener("click", function () { bkSetZoom(bkZoom - 0.1); });
+  var bkZoomReset = $("bk-zoom-reset");
+  if (bkZoomReset) bkZoomReset.addEventListener("click", function () { bkSetZoom(1); });
   var bkCanvasWrap = $("bl-map-canvas-wrap");
   if (bkCanvasWrap) {
-    bkCanvasWrap.addEventListener("click", function (e) {
-      var node = e.target.closest ? e.target.closest(".bl-node") : null;
-      if (!node) return;
-      bkSelectedId = node.getAttribute("data-id") || "root";
-      bkRenderMap();
-      bkRenderDetail();
-    });
-  }
-  var bkDetail = $("bl-map-detail");
-  if (bkDetail) {
-    bkDetail.addEventListener("click", function (e) {
-      if (e.target && e.target.id === "bk-ask") { bkAsk(); return; }
-      var q = e.target.closest ? e.target.closest(".bl-question") : null;
-      if (q) bkAnalyze(q.getAttribute("data-qid"), q.getAttribute("data-qtext"));
-    });
+    bkCanvasWrap.addEventListener("wheel", function (e) {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      bkSetZoom(bkZoom + (e.deltaY < 0 ? 0.1 : -0.1));
+    }, { passive: false });
   }
 
   var PENSION_MONTHS = {

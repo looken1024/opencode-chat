@@ -10,7 +10,7 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="/style.css?v=20261217c" />
+    <link rel="stylesheet" href="/style.css?v=20261217e" />
     <script src="/no-swipe.js?v=20261212b"></script>
     <script src="/theme-sync.js?v=20261214a"></script>
     <script>
@@ -213,20 +213,21 @@
               <button class="btn mini" type="button" id="bl-map-refresh">刷新列表</button>
             </div>
           </div>
-          <div class="booklearn-custom">
-            <input type="text" id="bl-map-book" placeholder="输入书名，生成知识骨架" />
-            <input type="text" id="bl-map-author" placeholder="作者（选填）" />
-            <button class="btn primary" type="button" id="bl-map-create">生成骨架</button>
-          </div>
+          <div class="bl-map-hint">仅展示由定时任务自动生成并持久化的知识框架，用户不能在此新增。</div>
           <div class="bl-map-layout">
             <div class="bl-map-side">
               <div class="bl-map-list" id="bl-map-list"></div>
             </div>
             <div class="bl-map-main">
-              <div class="bl-map-canvas-wrap" id="bl-map-canvas-wrap">
-                <div class="loading-state">从左侧选一本书，或新建知识体系。</div>
+              <div class="bl-map-toolbar">
+                <button class="btn mini" type="button" id="bk-zoom-out" title="缩小">－</button>
+                <span class="bk-zoom-label" id="bk-zoom-label">100%</span>
+                <button class="btn mini" type="button" id="bk-zoom-in" title="放大">＋</button>
+                <button class="btn mini" type="button" id="bk-zoom-reset">重置</button>
               </div>
-              <div class="bl-map-detail" id="bl-map-detail"></div>
+              <div class="bl-map-canvas-wrap" id="bl-map-canvas-wrap">
+                <div class="loading-state">从左侧选一本书查看知识框架。</div>
+              </div>
             </div>
           </div>
         </div>
@@ -360,6 +361,6 @@
       </div>
     </div>
 
-    <script src="/user.js?v=20261217c"></script>
+    <script src="/user.js?v=20261217e"></script>
   </body>
 </html>
