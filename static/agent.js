@@ -257,6 +257,52 @@
     frame.src = "/" + name + (retry ? "?retry=" + Date.now() : "");
   }
 
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(1) + " GB";
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB";
+    if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+    return n + " B";
+  }
+
+  function monitorLevel(p) {
+    return p >= 85 ? "high" : p >= 60 ? "mid" : "ok";
+  }
+
+  function monitorCard(label, percent, detail, level) {
+    return '<div class="monitor-card level-' + level + '">' +
+      '<div class="monitor-card-head"><span class="monitor-label">' + esc(label) + '</span>' +
+      '<strong class="monitor-value">' + percent.toFixed(1) + '%</strong></div>' +
+      '<div class="monitor-bar"><span style="width:' + Math.min(100, Math.max(0, percent)) + '%"></span></div>' +
+      '<div class="monitor-detail">' + esc(detail) + '</div></div>';
+  }
+
+  function loadMonitor() {
+    var grid = $("#monitor-grid");
+    if (!grid) return;
+    api("/api/system/monitor").then(function (d) {
+      var cpu = d.cpu || {}, mem = d.memory || {}, disk = d.disk || {};
+      var cpuPct = Number(cpu.percent) || 0;
+      var memPct = Number(mem.percent) || 0;
+      var diskPct = Number(disk.percent) || 0;
+      grid.innerHTML =
+        monitorCard("CPU 使用率", cpuPct, (cpu.cores || 0) + " 核", monitorLevel(cpuPct)) +
+        monitorCard("内存使用率", memPct,
+          fmtBytes(mem.used) + " / " + fmtBytes(mem.total) +
+          " · 可用 " + fmtBytes(mem.available), monitorLevel(memPct)) +
+        monitorCard("磁盘使用率", diskPct,
+          fmtBytes(disk.used) + " / " + fmtBytes(disk.total) +
+          " · 剩余 " + fmtBytes(disk.free), monitorLevel(diskPct));
+      var load = d.load || [];
+      $("#monitor-extra").innerHTML =
+        "主机 " + esc(d.host || "—") + " · 负载 " +
+        esc(load.join(" / ")) + " · 磁盘路径 " + esc(disk.path || "—");
+    }).catch(function (err) {
+      grid.innerHTML = '<div class="task-error-line">加载监控失败：' + esc(err.message) + "</div>";
+      $("#monitor-extra").innerHTML = "";
+    });
+  }
+
   function selectTab(name) {
     $$(".agent-tab").forEach(function (tab) {
       tab.classList.toggle("active", tab.getAttribute("data-tab") === name);
@@ -264,9 +310,10 @@
     $$(".agent-panel").forEach(function (panel) {
       panel.hidden = panel.id !== "panel-" + name;
     });
-    if (name !== "tasks" && name !== "skills" && name !== "news") loadFrame(name);
+    if (name !== "tasks" && name !== "skills" && name !== "news" && name !== "monitor") loadFrame(name);
     if (name === "skills") loadSkills();
     if (name === "news" && !newsGroups.length) loadNews();
+    if (name === "monitor") loadMonitor();
   }
 
   $("#agent-tabs").addEventListener("click", function (e) {
@@ -627,6 +674,11 @@
     });
   });
 
+  setInterval(function () {
+    var panel = $("#panel-monitor");
+    if (!document.hidden && panel && !panel.hidden) loadMonitor();
+  }, 5000);
+
   $("#logout").addEventListener("click", function () {
     fetch("/api/logout", { method: "POST" }).then(function () {
       location.replace("/login");
@@ -634,7 +686,7 @@
   });
 
   syncScheduleFields();
-  selectTab("news");
+  selectTab("monitor");
   loadTasks();
   loadSessions();
 })();

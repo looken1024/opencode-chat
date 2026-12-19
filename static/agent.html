@@ -10,7 +10,7 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="/style.css?v=20261213b" />
+    <link rel="stylesheet" href="/style.css?v=20261216c" />
     <script src="/no-swipe.js?v=20261212b"></script>
     <script src="/theme-sync.js?v=20261212a"></script>
     <script>
@@ -33,12 +33,13 @@
     </header>
 
     <nav class="agent-tabs" id="agent-tabs">
-      <button class="agent-tab active" data-tab="news">🔥 热点新闻</button>
+      <button class="agent-tab active" data-tab="monitor">📊 系统监控</button>
       <button class="agent-tab" data-tab="tasks">⏰ 定时任务</button>
       <button class="agent-tab" data-tab="knowledge" data-src="/knowledge">📚 知识库</button>
       <button class="agent-tab" data-tab="skills">🧩 Skills</button>
       <button class="agent-tab" data-tab="directory" data-src="/directory">📁 目录</button>
       <button class="agent-tab" data-tab="settings" data-src="/settings">⚙ 设置</button>
+      <button class="agent-tab" data-tab="news">🔥 热点新闻</button>
     </nav>
 
     <main class="agent-main">
@@ -55,6 +56,16 @@
         <div id="news-list" class="news-list">
           <div class="loading-state">加载中…</div>
         </div>
+      </section>
+
+      <section class="agent-panel" id="panel-monitor" hidden>
+        <div class="task-list-head">
+          <h2>系统监控</h2>
+        </div>
+        <div class="monitor-grid" id="monitor-grid">
+          <div class="loading-state">加载中…</div>
+        </div>
+        <div class="monitor-extra" id="monitor-extra"></div>
       </section>
 
       <section class="agent-panel" id="panel-tasks" hidden>
@@ -175,6 +186,6 @@
       </div>
     </div>
 
-    <script src="/agent.js?v=20261213a"></script>
+    <script src="/agent.js?v=20261216c"></script>
   </body>
 </html>

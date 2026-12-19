@@ -1980,6 +1980,67 @@ class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
     allow_reuse_address = True
 
 
+def _system_monitor_data():
+    """Return CPU / memory / disk usage of the machine running the server."""
+    cpu = 0.0
+    try:
+        def read_stat():
+            with open("/proc/stat", "r", encoding="utf-8") as fh:
+                parts = fh.readline().split()[1:8]
+            vals = [int(x) for x in parts]
+            return vals[3] + vals[4], sum(vals)
+
+        idle1, total1 = read_stat()
+        time.sleep(0.15)
+        idle2, total2 = read_stat()
+        delta_total = total2 - total1
+        if delta_total > 0:
+            cpu = round(100.0 * (1 - (idle2 - idle1) / delta_total), 1)
+    except Exception:
+        cpu = 0.0
+
+    mem_total = mem_available = 0
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    mem_total = int(line.split()[1]) * 1024
+                elif line.startswith("MemAvailable:"):
+                    mem_available = int(line.split()[1]) * 1024
+    except Exception:
+        pass
+    mem_used = max(0, mem_total - mem_available)
+    mem_pct = round(100.0 * mem_used / mem_total, 1) if mem_total else 0.0
+
+    try:
+        usage = shutil.disk_usage(BASE_DIR)
+        disk_total, disk_used, disk_free = usage.total, usage.used, usage.free
+        disk_pct = round(100.0 * disk_used / disk_total, 1) if disk_total else 0.0
+    except Exception:
+        disk_total = disk_used = disk_free = 0
+        disk_pct = 0.0
+
+    try:
+        load1, load5, load15 = os.getloadavg()
+    except Exception:
+        load1 = load5 = load15 = 0.0
+
+    return {
+        "cpu": {"percent": cpu, "cores": os.cpu_count() or 0},
+        "memory": {
+            "percent": mem_pct, "total": mem_total, "used": mem_used,
+            "available": mem_available,
+        },
+        "disk": {
+            "percent": disk_pct, "total": disk_total, "used": disk_used,
+            "free": disk_free, "path": BASE_DIR,
+        },
+        "load": [round(load1, 2), round(load5, 2), round(load15, 2)],
+        "host": os.uname().nodename,
+        "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "OpenCodeChat/1.0"
@@ -2309,6 +2370,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(
                 500, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
             )
+
+    def _handle_system_monitor(self):
+        self._send_json(
+            200,
+            json.dumps(_system_monitor_data(), ensure_ascii=False).encode("utf-8"),
+        )
 
     def _handle_news(self):
         qs = parse_qs(urlparse(self.path).query)
@@ -3476,6 +3543,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/news":
                 self._handle_news()
+                return
+            if path == "/api/system/monitor":
+                self._handle_system_monitor()
                 return
             if path == "/api/wechat/status":
                 self._handle_wechat_status()
