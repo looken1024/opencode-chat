@@ -779,6 +779,221 @@
   var imageModalBackdrop = $("image-modal-backdrop");
   if (imageModalBackdrop) imageModalBackdrop.addEventListener("click", closeImageModal);
 
+  var BL_KEY = "occhat.booklearn";
+  var blState = null;
+
+  function blLoadState() {
+    try {
+      var raw = localStorage.getItem(BL_KEY);
+      blState = raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      blState = null;
+    }
+  }
+
+  function blSaveState() {
+    try {
+      if (blState) localStorage.setItem(BL_KEY, JSON.stringify(blState));
+      else localStorage.removeItem(BL_KEY);
+    } catch (e) {}
+  }
+
+  function blNotify(msg, isErr) {
+    var el = $("booklearn-notice");
+    if (!el) return;
+    el.textContent = msg;
+    el.className = "notice " + (isErr ? "err" : "ok");
+    setTimeout(function () { el.className = "notice"; }, 5000);
+  }
+
+  function blShowView() {
+    var learn = $("booklearn-learn");
+    var picker = $("booklearn-picker");
+    var active = blState && blState.status === "learning" && blState.current;
+    if (learn) learn.hidden = !active;
+    if (picker) picker.hidden = !!active;
+  }
+
+  function blLoadBooks(exclude) {
+    var box = $("booklearn-books");
+    if (!box) return;
+    box.innerHTML = '<div class="loading-state">正在挑书…</div>';
+    api("/api/booklearn/recommend", "POST", { exclude: exclude || [] }).then(function (d) {
+      var books = d.books || [];
+      if (!books.length) {
+        box.innerHTML = '<div class="empty">没拿到书单，点「换一批」重试。</div>';
+        return;
+      }
+      var html = "";
+      books.forEach(function (b, i) {
+        html +=
+          '<div class="booklearn-book" data-i="' + i + '">' +
+            '<div class="booklearn-book-title">' + esc(b.title) + "</div>" +
+            '<div class="booklearn-book-author">' + esc(b.author || "佚名") + "</div>" +
+            '<div class="booklearn-book-hook">' + esc(b.hook || "") + "</div>" +
+            '<span class="tag">' + esc(b.difficulty || "经典") + "</span>" +
+          "</div>";
+      });
+      box.innerHTML = html;
+    }).catch(function (e) {
+      box.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + "</div>";
+    });
+  }
+
+  function blStart(book, author) {
+    blState = { book: book, author: author || "", history: [], current: null, status: "learning" };
+    blSaveState();
+    blShowView();
+    var opts = $("booklearn-options");
+    if (opts) opts.innerHTML = '<div class="loading-state">正在准备第一轮…</div>';
+    api("/api/booklearn/start", "POST", { book: book, author: author || "" }).then(function (res) {
+      blState.current = res;
+      blSaveState();
+      blRender();
+    }).catch(function (e) {
+      blNotify("开始失败：" + e.message, true);
+      blState = null;
+      blSaveState();
+      blShowView();
+    });
+  }
+
+  function blRender() {
+    if (!blState) return;
+    blShowView();
+    var title = $("booklearn-title");
+    if (title) title.textContent = "《" + blState.book + "》";
+    var stream = $("booklearn-stream");
+    var opts = $("booklearn-options");
+    if (!stream || !opts) return;
+    var html = "";
+    if (!blState.history.length && blState.current) {
+      html += '<div class="bl-item bl-model"><div class="bl-label">开始</div><div class="bl-text">' +
+        esc(blState.current.text || "") + "</div></div>";
+    }
+    blState.history.forEach(function (h) {
+      html +=
+        '<div class="bl-item bl-round"><div class="bl-label">引导</div><div class="bl-text">' +
+          esc(h.roundText || "") + "</div></div>" +
+        '<div class="bl-item bl-choice">你选择了：' + esc((h.selected || {}).label || "") + "</div>";
+      if (h.response) {
+        html +=
+          '<div class="bl-item bl-model"><div class="bl-label">' +
+            (h.response.type === "knowledge" ? "知识点" : "继续") +
+            '</div><div class="bl-text">' + esc(h.response.text || "") + "</div></div>";
+      }
+    });
+    stream.innerHTML = html;
+    stream.scrollTop = stream.scrollHeight;
+
+    if (blState.status === "completed") {
+      opts.innerHTML =
+        '<div class="bl-recap"><div class="bl-label">本书总结</div><div class="bl-text">' +
+        esc(blState.recap || "") + '</div></div>' +
+        '<button class="btn primary" type="button" id="bl-again">再学一本</button>';
+      return;
+    }
+    var current = blState.current || {};
+    var optionsHtml = "";
+    (current.options || []).forEach(function (o) {
+      optionsHtml +=
+        '<button class="btn bl-option' + (o.id === "finish" ? " finish" : "") +
+        '" type="button" data-id="' + esc(o.id) + '">' + esc(o.label) + "</button>";
+    });
+    opts.innerHTML = optionsHtml;
+  }
+
+  function blChoose(id) {
+    if (!blState || !blState.current) return;
+    var options = blState.current.options || [];
+    var chosen = null;
+    options.forEach(function (o) { if (o.id === id) chosen = o; });
+    if (!chosen) return;
+    var opts = $("booklearn-options");
+    if (opts) opts.innerHTML = '<div class="loading-state">模型正在思考…</div>';
+    if (id === "finish") {
+      api("/api/booklearn/step", "POST", {
+        book: blState.book,
+        history: blState.history,
+        selection: { id: "finish", label: chosen.label },
+      }).then(function (res) {
+        blState.status = "completed";
+        blState.recap = res.text || "";
+        blSaveState();
+        blRender();
+      }).catch(function (e) {
+        blNotify("总结失败：" + e.message, true);
+        blRender();
+      });
+      return;
+    }
+    var entry = {
+      roundText: blState.current.text || "",
+      options: options,
+      selected: { id: id, label: chosen.label },
+      response: null,
+    };
+    blState.history.push(entry);
+    blSaveState();
+    api("/api/booklearn/step", "POST", {
+      book: blState.book,
+      history: blState.history,
+      selection: { id: id, label: chosen.label },
+    }).then(function (res) {
+      entry.response = { type: res.type || "round", text: res.text || "" };
+      blState.current = res;
+      blSaveState();
+      blRender();
+    }).catch(function (e) {
+      blNotify("继续失败：" + e.message, true);
+      blRender();
+    });
+  }
+
+  function blRestart() {
+    blState = null;
+    blSaveState();
+    blShowView();
+    blLoadBooks([]);
+  }
+
+  var blBooksEl = $("booklearn-books");
+  if (blBooksEl) {
+    blBooksEl.addEventListener("click", function (e) {
+      var card = e.target.closest ? e.target.closest(".booklearn-book") : null;
+      if (!card) return;
+      var i = Number(card.getAttribute("data-i"));
+      var books = blBooksEl.querySelectorAll(".booklearn-book");
+      var titles = [];
+      for (var j = 0; j < books.length; j++) {
+        var t = books[j].querySelector(".booklearn-book-title");
+        titles.push(t ? t.textContent : "");
+      }
+      blStart(titles[i] || "", "");
+    });
+  }
+  var blRefresh = $("booklearn-refresh");
+  if (blRefresh) blRefresh.addEventListener("click", function () { blLoadBooks([]); });
+  var blCustomGo = $("booklearn-custom-go");
+  if (blCustomGo) {
+    blCustomGo.addEventListener("click", function () {
+      var raw = $("booklearn-input").value.trim();
+      if (!raw) { blNotify("请输入书名。", true); return; }
+      var parts = raw.split(/\s*(?:—|-|–)\s*/, 2);
+      blStart(parts[0].trim(), (parts[1] || "").trim());
+    });
+  }
+  var blOptionsEl = $("booklearn-options");
+  if (blOptionsEl) {
+    blOptionsEl.addEventListener("click", function (e) {
+      if (e.target && e.target.id === "bl-again") { blRestart(); return; }
+      var btn = e.target.closest ? e.target.closest(".bl-option") : null;
+      if (btn) blChoose(btn.getAttribute("data-id"));
+    });
+  }
+  var blRestartBtn = $("booklearn-restart");
+  if (blRestartBtn) blRestartBtn.addEventListener("click", blRestart);
+
   var PENSION_MONTHS = {
     50: 195, 51: 190, 52: 185, 53: 180, 54: 175, 55: 170,
     56: 164, 57: 158, 58: 152, 59: 145, 60: 139, 61: 132,
@@ -894,7 +1109,7 @@
       if (tab) selectTab(tab.getAttribute("data-tab"));
     });
     var requested = new URLSearchParams(location.search).get("tab");
-    if (["bookshelf", "memo", "pension", "articles", "images"].indexOf(requested) < 0) requested = "images";
+    if (["bookshelf", "memo", "pension", "articles", "images", "booklearn"].indexOf(requested) < 0) requested = "images";
     selectTab(requested);
   }
 
@@ -902,4 +1117,7 @@
   loadBookshelf();
   loadArticles();
   loadImages();
+  blLoadState();
+  blShowView();
+  if ($("booklearn-picker") && !$("booklearn-picker").hidden) blLoadBooks([]);
 })();

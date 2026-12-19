@@ -147,6 +147,9 @@ ARTICLES_FILE = os.environ.get(
 IMAGES_FILE = os.environ.get(
     "WEB_IMAGES_FILE", os.path.join(BASE_DIR, "images.json")
 )
+BOOKLEARN_HISTORY_FILE = os.environ.get(
+    "WEB_BOOKLEARN_HISTORY_FILE", os.path.join(BASE_DIR, "booklearn_history.json")
+)
 IMAGE_UPLOAD_DIR = os.environ.get(
     "WEB_IMAGE_UPLOAD_DIR", os.path.join(UPLOAD_DIR, "images")
 )
@@ -193,6 +196,7 @@ MEMO_RE = re.compile(r"^/api/memos/([^/]+)$")
 ARTICLE_RE = re.compile(r"^/api/articles/([^/]+)$")
 IMAGE_RE = re.compile(r"^/api/images/([^/]+)$")
 IMAGE_MEDIA_RE = re.compile(r"^/api/images/media/([^/]+)$")
+BL_HISTORY_RE = re.compile(r"^/api/booklearn/history/([^/]+)$")
 BOOKSHELF_RE = re.compile(r"^/api/bookshelf/([^/]+)$")
 BOOKSHELF_SUB_RE = re.compile(r"^/api/bookshelf/([^/]+)/(read|progress)$")
 MEMO_MEDIA_RE = re.compile(r"^/api/memos/media/([^/]+)$")
@@ -524,6 +528,7 @@ _MEMO_LOCK = threading.Lock()
 _BOOKSHELF_LOCK = threading.Lock()
 _ARTICLES_LOCK = threading.Lock()
 _IMAGES_LOCK = threading.Lock()
+_BL_HISTORY_LOCK = threading.Lock()
 
 
 def _load_articles():
@@ -611,6 +616,29 @@ def _save_images(items):
 
 def _new_image_id():
     return "img_" + secrets.token_hex(4)
+
+
+def _load_bl_history():
+    data = _read_json_file(BOOKLEARN_HISTORY_FILE, {})
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    return [x for x in items if isinstance(x, dict) and x.get("id")]
+
+
+def _save_bl_history(items):
+    tmp = BOOKLEARN_HISTORY_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"items": items}, fh, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(tmp, 0o600)
+    except Exception:
+        pass
+    os.replace(tmp, BOOKLEARN_HISTORY_FILE)
+
+
+def _new_bl_history_id():
+    return "blh_" + secrets.token_hex(4)
 
 
 def _image_allowed_path(raw):
@@ -1530,6 +1558,218 @@ def oc_request(method, path, body=None, timeout=120):
     except Exception as exc:  # connection refused, timeout, ...
         payload = json.dumps({"error": str(exc)}).encode("utf-8")
         return 502, payload
+
+
+def _ask_model_text(prompt, timeout=90):
+    """Ask the model once in a throwaway session and return its final text."""
+    sid = ""
+    try:
+        status, raw = oc_request(
+            "POST", "/session", {"title": "学本书"}, timeout=30
+        )
+        if status == 200 and raw:
+            try:
+                sid = json.loads(raw.decode("utf-8")).get("id") or ""
+            except Exception:
+                sid = ""
+        if not sid:
+            return ""
+        started = int(time.time() * 1000)
+        status, raw = oc_request(
+            "POST",
+            "/session/" + quote(sid, safe="") + "/prompt_async",
+            {"parts": [{"type": "text", "text": prompt}]},
+            timeout=30,
+        )
+        if status >= 400:
+            return ""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(1)
+            status, raw = oc_request(
+                "GET", "/session/" + quote(sid, safe="") + "/message", timeout=15
+            )
+            if status != 200 or not raw:
+                continue
+            try:
+                messages = json.loads(raw.decode("utf-8"))
+            except Exception:
+                continue
+            if not isinstance(messages, list):
+                continue
+            final = None
+            for msg in messages:
+                if not isinstance(msg, dict):
+                    continue
+                info = msg.get("info") or {}
+                if info.get("role") != "assistant":
+                    continue
+                completed = int((info.get("time") or {}).get("completed") or 0)
+                if completed <= started:
+                    continue
+                if info.get("finish") == "stop":
+                    final = msg
+            if final is not None:
+                return "\n\n".join(
+                    str(p.get("text") or "")
+                    for p in (final.get("parts") or [])
+                    if isinstance(p, dict) and p.get("type") == "text" and p.get("text")
+                ).strip()
+        return ""
+    finally:
+        if sid:
+            try:
+                oc_request("DELETE", "/session/" + quote(sid, safe=""), timeout=10)
+            except Exception:
+                pass
+
+
+def _extract_json(text):
+    if not text:
+        return None
+    cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", text.strip())
+    try:
+        return json.loads(cleaned)
+    except Exception:
+        pass
+    for open_ch, close_ch in (("{", "}"), ("[", "]")):
+        start = cleaned.find(open_ch)
+        end = cleaned.rfind(close_ch)
+        if start >= 0 and end > start:
+            try:
+                return json.loads(cleaned[start:end + 1])
+            except Exception:
+                pass
+    return None
+
+
+def _booklearn_catalog():
+    path = os.path.join(
+        os.path.dirname(BASE_DIR), "distilled-books", "蒸馏优先清单.md"
+    )
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return fh.read()[:20000]
+    except Exception:
+        return ""
+
+
+BOOKLEARN_RULE = (
+    "严格只输出一个 JSON 对象或数组，不要 Markdown 代码块，不要解释，不要多余文字。"
+    "每轮 options 必须正好 3 个：前 2 个是内容选项，第 3 个 id 固定为 finish、label 固定为“结束本书学习”。"
+)
+
+
+def _normalize_booklearn_round(data, rounds):
+    if not isinstance(data, dict):
+        data = {}
+    kind = str(data.get("type") or "round")
+    text = str(data.get("text") or "").strip()[:400]
+    raw_options = data.get("options")
+    options = []
+    if isinstance(raw_options, list):
+        for item in raw_options:
+            if not isinstance(item, dict) or not item.get("id") or not item.get("label"):
+                continue
+            oid = str(item["id"])[:20]
+            if oid == "finish":
+                continue
+            options.append({"id": oid, "label": str(item["label"])[:120]})
+    options = options[:2]
+    options.append({"id": "finish", "label": "结束本书学习"})
+    if not text:
+        text = "继续从下面的角度理解这本书。"
+    if kind == "knowledge" and rounds < 2:
+        kind = "round"
+    if rounds >= 12 and kind == "round":
+        kind = "knowledge"
+        text = "这本书的主要脉络已经走过，建议结束学习并查看总结。"
+    return {"type": kind, "text": text, "options": options}
+
+
+def _booklearn_model_json(prompt):
+    data = _extract_json(_ask_model_text(prompt))
+    if data is None:
+        data = _extract_json(_ask_model_text(
+            prompt + "\n上一次输出不是合法 JSON。现在只输出 JSON，不要代码块，不要任何解释。"
+        ))
+    return data
+
+
+_BOOKLEARN_CACHE = {}
+_BOOKLEARN_CACHE_LOCK = threading.Lock()
+
+
+def _bl_history_text(history):
+    lines = []
+    for idx, item in enumerate(history[-8:]):
+        if not isinstance(item, dict):
+            continue
+        lines.append(
+            "第%d轮引导：%s\n用户选择：%s\n模型回应：%s" % (
+                idx + 1,
+                str(item.get("roundText") or "")[:120],
+                str((item.get("selected") or {}).get("label") or "")[:80]
+                if isinstance(item.get("selected"), dict) else "",
+                str((item.get("response") or {}).get("text") or "")[:120]
+                if isinstance(item.get("response"), dict) else "",
+            )
+        )
+    return "\n".join(lines) or "暂无历史。"
+
+
+def _bl_step_prompt(book, history, selection, rounds):
+    label = str((selection or {}).get("label") or "").strip()
+    return (
+        "你在带用户用选择题学《" + book + "》。互动记录：\n" + _bl_history_text(history) +
+        "\n用户本轮选择了：" + (label or "（未填写）") +
+        "\n请根据累计选择判断用户反馈是否已经足够明确。若已明确，输出 type=knowledge，"
+        "text 为一个不超过 120 字的对应知识点；若还不够明确，输出 type=round，"
+        "text 为不超过 80 字的下一轮引导。两种情况都必须给下一轮的 2 个内容选项和结束选项。"
+        "注意：至少经过 2 轮后才允许输出 knowledge。" + BOOKLEARN_RULE +
+        ' 输出 {"type":"round 或 knowledge","text":"...","options":[{"id":"a","label":"..."},{"id":"b","label":"..."},{"id":"finish","label":"结束本书学习"}]}'
+    )
+
+
+def _bl_cache_key(book, history, sid):
+    payload = json.dumps(
+        {"book": book, "history": history, "selection": sid},
+        ensure_ascii=False, sort_keys=True,
+    )
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
+
+
+def _bl_cache_get(key):
+    with _BOOKLEARN_CACHE_LOCK:
+        return _BOOKLEARN_CACHE.get(key)
+
+
+def _bl_cache_put(key, value):
+    with _BOOKLEARN_CACHE_LOCK:
+        _BOOKLEARN_CACHE[key] = value
+        while len(_BOOKLEARN_CACHE) > 300:
+            _BOOKLEARN_CACHE.pop(next(iter(_BOOKLEARN_CACHE)))
+
+
+def _bl_prefetch(book, history, option, rounds):
+    if not isinstance(option, dict) or str(option.get("id") or "") == "finish":
+        return
+    sid = str(option.get("id") or "")
+    key = _bl_cache_key(book, history, sid)
+    if _bl_cache_get(key) is not None:
+        return
+
+    def worker():
+        try:
+            data = _booklearn_model_json(_bl_step_prompt(
+                book, history, {"id": sid, "label": option.get("label") or ""}, rounds
+            ))
+            result = _normalize_booklearn_round(data, rounds)
+            _bl_cache_put(key, result)
+        except Exception:
+            pass
+
+    threading.Thread(target=worker, daemon=True).start()
 
 
 def _load_tasks():
@@ -2565,6 +2805,172 @@ class Handler(BaseHTTPRequestHandler):
             return
         mime = image.get("mime") or mimetypes.guess_type(path)[0] or "image/png"
         self._send_bytes(200, data, mime)
+
+    def _handle_booklearn_recommend(self):
+        body = self._read_json_body() or {}
+        exclude = [str(x) for x in (body.get("exclude") or []) if isinstance(x, str)]
+        prompt = (
+            "你是中文经典书推荐编辑。从下面这份真实书单里随机挑 4 本适合深度学习、"
+            "类型尽量分散的书。只输出 JSON 数组，4 项，每项字段 "
+            "title、author、hook（≤30字）、difficulty（入门/进阶/深读）。"
+            "不要输出书单之外的书。" + BOOKLEARN_RULE +
+            "\n排除最近学过或已选过的书：" + ("、".join(exclude) or "无") +
+            "\n真实书单：\n" + _booklearn_catalog()
+        )
+        data = _booklearn_model_json(prompt)
+        books = []
+        if isinstance(data, list):
+            books = data
+        elif isinstance(data, dict) and isinstance(data.get("books"), list):
+            books = data["books"]
+        out = []
+        seen = set()
+        for item in books:
+            if not isinstance(item, dict) or not item.get("title"):
+                continue
+            title = str(item["title"]).strip()[:120]
+            if title in seen:
+                continue
+            seen.add(title)
+            out.append({
+                "title": title,
+                "author": str(item.get("author") or "").strip()[:80],
+                "hook": str(item.get("hook") or "").strip()[:60],
+                "difficulty": str(item.get("difficulty") or "").strip()[:20],
+            })
+            if len(out) >= 4:
+                break
+        if not out:
+            self._send_json(502, json.dumps(
+                {"error": "模型未返回可用书单"}, ensure_ascii=False
+            ).encode("utf-8"))
+            return
+        self._send_json(
+            200, json.dumps({"books": out}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_booklearn_start(self):
+        body = self._read_json_body() or {}
+        book = str(body.get("book") or "").strip()
+        if not book:
+            self._send_json(400, b'{"error":"book required"}')
+            return
+        author = str(body.get("author") or "").strip()
+        prompt = (
+            "你在带用户用选择题学一本书。书名《" + book + "》" +
+            ("，作者" + author if author else "") +
+            "。这是第 1 轮：给一段不超过 80 字的引导语，引出这本书最值得先想清楚的一个问题，"
+            "再给 2 个内容选项让用户选想从哪里开始。不要讲答案，不要输出大段知识。" +
+            BOOKLEARN_RULE +
+            ' 输出 {"type":"round","text":"...","options":[{"id":"a","label":"..."},{"id":"b","label":"..."},{"id":"finish","label":"结束本书学习"}]}'
+        )
+        data = _booklearn_model_json(prompt)
+        result = _normalize_booklearn_round(data, 0)
+        self._send_json(
+            200, json.dumps(result, ensure_ascii=False).encode("utf-8")
+        )
+        pending = [{
+            "roundText": result.get("text") or "",
+            "options": result.get("options") or [],
+            "selected": {"id": o.get("id"), "label": o.get("label")},
+            "response": None,
+        } for o in (result.get("options") or []) if o.get("id") != "finish"]
+        for entry in pending:
+            option = next(
+                (o for o in (result.get("options") or []) if o.get("id") == entry["selected"]["id"]),
+                None,
+            )
+            if option:
+                _bl_prefetch(book, pending, option, 1)
+
+    def _handle_booklearn_step(self):
+        body = self._read_json_body() or {}
+        book = str(body.get("book") or "").strip()
+        if not book:
+            self._send_json(400, b'{"error":"book required"}')
+            return
+        history = body.get("history") if isinstance(body.get("history"), list) else []
+        selection = body.get("selection") if isinstance(body.get("selection"), dict) else {}
+        sid = str(selection.get("id") or "")
+        rounds = len(history)
+
+        if sid == "finish":
+            prompt = (
+                "用户在学《" + book + "》并选择结束学习。下面是互动记录：\n" + _bl_history_text(history) +
+                "\n请生成学后总结。只输出 JSON："
+                '{"type":"recap","text":"3-5条要点，每条一句，用换行分隔，总共不超过200字"}。'
+                "严格只输出 JSON，不要代码块，不要解释。"
+            )
+            data = _booklearn_model_json(prompt)
+            text = ""
+            if isinstance(data, dict):
+                text = str(data.get("text") or "").strip()[:500]
+            if not text:
+                text = "已学完《" + book + "》。可回到聊天会话继续深入讨论。"
+            knowledge = []
+            for item in history:
+                if not isinstance(item, dict):
+                    continue
+                response = item.get("response")
+                if isinstance(response, dict) and response.get("type") == "knowledge":
+                    knowledge.append(str(response.get("text") or "")[:400])
+            record = {
+                "id": _new_bl_history_id(),
+                "book": book,
+                "author": str(body.get("author") or "").strip()[:80],
+                "rounds": rounds,
+                "knowledge": knowledge,
+                "recap": text,
+                "history": history[-20:],
+                "finished": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+            with _BL_HISTORY_LOCK:
+                items = _load_bl_history()
+                items.insert(0, record)
+                _save_bl_history(items[:100])
+            self._send_json(
+                200,
+                json.dumps({
+                    "type": "recap", "text": text,
+                    "recordId": record["id"],
+                }, ensure_ascii=False).encode("utf-8"),
+            )
+            return
+
+        key = _bl_cache_key(book, history, sid)
+        result = _bl_cache_get(key)
+        if result is None:
+            data = _booklearn_model_json(_bl_step_prompt(book, history, selection, rounds))
+            result = _normalize_booklearn_round(data, rounds)
+            _bl_cache_put(key, result)
+        self._send_json(
+            200, json.dumps(result, ensure_ascii=False).encode("utf-8")
+        )
+        next_history = list(history) + [{
+            "roundText": result.get("text") or "",
+            "options": result.get("options") or [],
+            "selected": {"id": sid, "label": str(selection.get("label") or "")},
+            "response": None,
+        }]
+        for option in (result.get("options") or []):
+            _bl_prefetch(book, next_history, option, rounds + 1)
+
+    def _handle_bl_history_list(self):
+        with _BL_HISTORY_LOCK:
+            items = _load_bl_history()
+        self._send_json(
+            200, json.dumps({"items": items}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_bl_history_delete(self, hid):
+        with _BL_HISTORY_LOCK:
+            items = _load_bl_history()
+            remaining = [x for x in items if x.get("id") != hid]
+            if len(remaining) == len(items):
+                self._send_json(404, b'{"error":"not found"}')
+                return
+            _save_bl_history(remaining)
+        self._send_json(200, b'{"ok":true}')
 
     def _handle_system_monitor(self):
         self._send_json(
@@ -3763,6 +4169,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/images":
                 self._handle_images_list()
                 return
+            if path == "/api/booklearn/history":
+                self._handle_bl_history_list()
+                return
             match = IMAGE_MEDIA_RE.match(path)
             if match:
                 self._handle_image_media(unquote(match.group(1)))
@@ -3878,6 +4287,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/images":
                 self._handle_image_create()
+                return
+            if path == "/api/booklearn/recommend":
+                self._handle_booklearn_recommend()
+                return
+            if path == "/api/booklearn/start":
+                self._handle_booklearn_start()
+                return
+            if path == "/api/booklearn/step":
+                self._handle_booklearn_step()
                 return
             if path == "/api/bookshelf":
                 self._handle_bookshelf_add()
@@ -4053,6 +4471,10 @@ class Handler(BaseHTTPRequestHandler):
             match = IMAGE_RE.match(path)
             if match:
                 self._handle_image_delete(unquote(match.group(1)))
+                return
+            match = BL_HISTORY_RE.match(path)
+            if match:
+                self._handle_bl_history_delete(unquote(match.group(1)))
                 return
             match = BOOKSHELF_RE.match(path)
             if match:
