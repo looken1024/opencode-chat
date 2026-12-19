@@ -1112,6 +1112,7 @@
     api("/api/bookmap/tree?slug=" + encodeURIComponent(slug), "GET").then(function (d) {
       bkSlug = slug;
       bkTree = d.root || {};
+      bkSelectedId = "root";
       bkLoadList();
       bkRenderMap();
     }).catch(function (e) {
@@ -1160,6 +1161,17 @@
     return { nodes: nodes, edges: edges, height: Math.max(leaf * 58 + 70, 320) };
   }
 
+  function bkFind(root, id) {
+    if (!root) return null;
+    if (String(root.id || "") === String(id)) return root;
+    var kids = root.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      var found = bkFind(kids[i], id);
+      if (found) return found;
+    }
+    return null;
+  }
+
   function bkLeafNodes(node, out) {
     if (!node) return out;
     var kids = node.children || [];
@@ -1193,14 +1205,19 @@
     layout.nodes.forEach(function (n) {
       var cls = "bl-node";
       if (n.node.status === "expanded") cls += " enriched";
+      if (String(n.node.id || "") === bkSelectedId) cls += " selected";
       var label = String(n.node.title || "").slice(0, 14);
-      svg += '<g class="' + cls + '">' +
+      svg += '<g class="' + cls + '" data-id="' + esc(n.node.id || "") + '">' +
         '<rect x="' + n.x + '" y="' + (n.y - 19) + '" width="170" height="38" rx="6"/>' +
         '<text x="' + (n.x + 10) + '" y="' + (n.y + 4) + '">' + esc(label) + "</text></g>";
     });
     svg += "</svg>";
-    var leaves = bkLeafNodes(bkTree, []);
-    var cards = '<div class="bk-leaf-cards">';
+    var selected = bkFind(bkTree, bkSelectedId) || bkTree;
+    var leaves = bkLeafNodes(selected, []);
+    var cards =
+      '<div class="bk-leaf-cards-head">' + esc(selected.title || "知识框架") +
+      " · " + leaves.length + " 个知识点</div>" +
+      '<div class="bk-leaf-cards">';
     leaves.forEach(function (leaf) { cards += bkLeafCard(leaf); });
     cards += "</div>";
     wrap.innerHTML = '<div class="bk-zoom-content" id="bk-zoom-content">' +
@@ -1229,6 +1246,12 @@
   }
   var bkCanvasWrap = $("bl-map-canvas-wrap");
   if (bkCanvasWrap) {
+    bkCanvasWrap.addEventListener("click", function (e) {
+      var node = e.target.closest ? e.target.closest(".bl-node") : null;
+      if (!node) return;
+      bkSelectedId = node.getAttribute("data-id") || "root";
+      bkRenderMap();
+    });
     var bkTouch = { distance: 0, zoom: 1, x: 0, y: 0, left: 0, top: 0 };
     function bkTouchDistance(touches) {
       var dx = touches[0].clientX - touches[1].clientX;
