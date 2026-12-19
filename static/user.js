@@ -636,6 +636,138 @@
     });
   }
 
+  function notifyImage(msg, isErr) {
+    var el = $("image-notice");
+    if (!el) return;
+    el.textContent = msg;
+    el.className = "notice " + (isErr ? "err" : "ok");
+    setTimeout(function () { el.className = "notice"; }, 5000);
+  }
+
+  function imageRefPrompt(a) {
+    return (
+      "请在 /home/work/opencode-chat/images.json 中找到 ID 为 " + a.id +
+      "、提示词以「" + a.prompt.slice(0, 60) + "」开头的图片记录，按 id 读取 prompt 字段和图片文件。" +
+      "基于这张图片和提示词继续修改或重新生成。完成后把更新写回 images.json 对应条目，" +
+      "保持 id 不变，用临时文件加 os.replace 原子替换，保留其他记录。"
+    );
+  }
+
+  function imageGeneratePrompt() {
+    return (
+      "请调用 baoyu-image-gen 技能生成一张图片。把你最终使用的完整提示词写进 " +
+      "/home/work/opencode-chat/images.json 的 items 首位，字段齐全：id 用 img_ 加 8 位随机十六进制，" +
+      "prompt 填完整提示词，file 填图片绝对路径（仅限 /home/work/output、/home/work/gaozhifang-studio/output、" +
+      "/home/work/article-assets 或 uploads/images 下），mime 填 image/png 或 image/jpeg，" +
+      "model 填所用模型，source 填「聊天生成」，created 用 YYYY-MM-DDTHH:MM:SS。" +
+      "写回时用临时文件加 os.replace 原子替换，保留历史条目。"
+    );
+  }
+
+  function renderImages() {
+    var list = $("image-list");
+    if (!list) return;
+    var items = state.images || [];
+    $("image-count").textContent = items.length ? items.length + " 张" : "";
+    if (!items.length) {
+      list.innerHTML = '<div class="empty">还没有生成的图片。点「＋ 生成图片」在会话里生成并加入列表。</div>';
+      return;
+    }
+    var html = "";
+    items.forEach(function (a) {
+      var prompt = a.prompt || "";
+      var short = prompt.length > 160 ? prompt.slice(0, 160) + "…" : prompt;
+      html +=
+        '<div class="image-card" data-id="' + esc(a.id) + '">' +
+          '<img class="image-thumb" src="/api/images/media/' + encodeURIComponent(a.id) +
+            '" alt="' + esc(short) + '" loading="lazy" />' +
+          '<div class="image-prompt">' + esc(short) + "</div>" +
+          '<div class="kb-meta">' + esc(a.model || "未标注模型") + " · " +
+            esc(a.source || "manual") + " · " + esc(displayTime(a.created)) + "</div>" +
+          '<div class="image-actions">' +
+            '<button class="btn mini image-view" type="button" data-id="' + esc(a.id) + '">查看大图</button>' +
+            '<button class="btn mini image-ref" type="button" data-id="' + esc(a.id) + '">引用提示词</button>' +
+            '<button class="btn mini danger image-del" type="button" data-id="' + esc(a.id) + '">删除</button>' +
+          "</div>" +
+        "</div>";
+    });
+    list.innerHTML = html;
+  }
+
+  function loadImages() {
+    var list = $("image-list");
+    if (!list) return;
+    api("/api/images").then(function (d) {
+      state.images = d.items || [];
+      renderImages();
+    }).catch(function (e) {
+      list.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + "</div>";
+    });
+  }
+
+  function openImageModal(a) {
+    var modal = $("image-modal");
+    if (!modal) return;
+    $("image-modal-img").src = "/api/images/media/" + encodeURIComponent(a.id);
+    $("image-modal-prompt").textContent = a.prompt || "";
+    modal.hidden = false;
+  }
+
+  function closeImageModal() {
+    var modal = $("image-modal");
+    if (!modal) return;
+    modal.hidden = true;
+    $("image-modal-img").removeAttribute("src");
+  }
+
+  var imageListEl = $("image-list");
+  if (imageListEl) {
+    imageListEl.addEventListener("click", function (e) {
+      var find = function (sel) {
+        return e.target.closest ? e.target.closest(sel) : null;
+      };
+      var ref = find(".image-ref");
+      if (ref) {
+        var a = (state.images || []).filter(function (x) { return x.id === ref.getAttribute("data-id"); })[0];
+        if (a) {
+          try { sessionStorage.setItem("occhat.articlePrompt", imageRefPrompt(a)); } catch (err) {}
+          location.replace("/?articlePrompt=1");
+        }
+        return;
+      }
+      var view = find(".image-view");
+      if (view) {
+        var v = (state.images || []).filter(function (x) { return x.id === view.getAttribute("data-id"); })[0];
+        if (v) openImageModal(v);
+        return;
+      }
+      var del = find(".image-del");
+      if (del) {
+        var id = del.getAttribute("data-id");
+        if (!id || !window.confirm("确定删除这张图片？")) return;
+        del.disabled = true;
+        api("/api/images/" + encodeURIComponent(id), "DELETE")
+          .then(function () { notifyImage("已删除"); return loadImages(); })
+          .catch(function (err) {
+            del.disabled = false;
+            notifyImage("删除失败：" + err.message, true);
+          });
+      }
+    });
+  }
+
+  var imageGenerateBtn = $("image-generate");
+  if (imageGenerateBtn) {
+    imageGenerateBtn.addEventListener("click", function () {
+      try { sessionStorage.setItem("occhat.articlePrompt", imageGeneratePrompt()); } catch (err) {}
+      location.replace("/?articlePrompt=1");
+    });
+  }
+  var imageModalClose = $("image-modal-close");
+  if (imageModalClose) imageModalClose.addEventListener("click", closeImageModal);
+  var imageModalBackdrop = $("image-modal-backdrop");
+  if (imageModalBackdrop) imageModalBackdrop.addEventListener("click", closeImageModal);
+
   var PENSION_MONTHS = {
     50: 195, 51: 190, 52: 185, 53: 180, 54: 175, 55: 170,
     56: 164, 57: 158, 58: 152, 59: 145, 60: 139, 61: 132,
@@ -751,7 +883,7 @@
       if (tab) selectTab(tab.getAttribute("data-tab"));
     });
     var requested = new URLSearchParams(location.search).get("tab");
-    if (["bookshelf", "memo", "pension", "articles"].indexOf(requested) < 0) requested = "memo";
+    if (["bookshelf", "memo", "pension", "articles", "images"].indexOf(requested) < 0) requested = "memo";
     selectTab(requested);
   }
 

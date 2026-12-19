@@ -144,6 +144,15 @@ BOOKSHELF_FILE = os.environ.get(
 ARTICLES_FILE = os.environ.get(
     "WEB_ARTICLES_FILE", os.path.join(BASE_DIR, "articles.json")
 )
+IMAGES_FILE = os.environ.get(
+    "WEB_IMAGES_FILE", os.path.join(BASE_DIR, "images.json")
+)
+IMAGE_UPLOAD_DIR = os.environ.get(
+    "WEB_IMAGE_UPLOAD_DIR", os.path.join(UPLOAD_DIR, "images")
+)
+MAX_IMAGE_FILE_BYTES = int(
+    os.environ.get("MAX_IMAGE_FILE_BYTES", str(20 * 1024 * 1024))
+)
 MEMO_UPLOAD_DIR = os.environ.get(
     "WEB_MEMO_UPLOAD_DIR", os.path.join(UPLOAD_DIR, "memos")
 )
@@ -182,6 +191,8 @@ PERMISSION_REPLY_RE = re.compile(r"^/api/permissions/([^/]+)/reply$")
 KNOWLEDGE_RE = re.compile(r"^/api/knowledge/([^/]+)$")
 MEMO_RE = re.compile(r"^/api/memos/([^/]+)$")
 ARTICLE_RE = re.compile(r"^/api/articles/([^/]+)$")
+IMAGE_RE = re.compile(r"^/api/images/([^/]+)$")
+IMAGE_MEDIA_RE = re.compile(r"^/api/images/media/([^/]+)$")
 BOOKSHELF_RE = re.compile(r"^/api/bookshelf/([^/]+)$")
 BOOKSHELF_SUB_RE = re.compile(r"^/api/bookshelf/([^/]+)/(read|progress)$")
 MEMO_MEDIA_RE = re.compile(r"^/api/memos/media/([^/]+)$")
@@ -512,6 +523,7 @@ def _new_knowledge_id(entries):
 _MEMO_LOCK = threading.Lock()
 _BOOKSHELF_LOCK = threading.Lock()
 _ARTICLES_LOCK = threading.Lock()
+_IMAGES_LOCK = threading.Lock()
 
 
 def _load_articles():
@@ -551,6 +563,86 @@ def _save_articles(items):
 
 def _new_article_id():
     return "art_" + secrets.token_hex(4)
+
+
+_IMAGE_ALLOWED_ROOTS = (
+    IMAGE_UPLOAD_DIR,
+    UPLOAD_DIR,
+    os.path.join(BASE_DIR, "output"),
+    "/home/work/output",
+    "/home/work/gaozhifang-studio/output",
+    "/home/work/article-assets",
+    "/home/work/cover-image",
+    "/tmp/opencode",
+)
+
+
+def _load_images():
+    data = _read_json_file(IMAGES_FILE, {})
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    out = []
+    for a in items:
+        if not isinstance(a, dict) or not isinstance(a.get("id"), str):
+            continue
+        out.append({
+            "id": a["id"],
+            "prompt": str(a.get("prompt") or ""),
+            "file": str(a.get("file") or ""),
+            "mime": str(a.get("mime") or "image/png"),
+            "model": str(a.get("model") or ""),
+            "source": str(a.get("source") or ""),
+            "created": str(a.get("created") or ""),
+        })
+    return out
+
+
+def _save_images(items):
+    tmp = IMAGES_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"items": items}, fh, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(tmp, 0o600)
+    except Exception:
+        pass
+    os.replace(tmp, IMAGES_FILE)
+
+
+def _new_image_id():
+    return "img_" + secrets.token_hex(4)
+
+
+def _image_allowed_path(raw):
+    if not raw:
+        return None
+    path = os.path.realpath(os.path.abspath(str(raw)))
+    for root in _IMAGE_ALLOWED_ROOTS:
+        root = os.path.realpath(os.path.abspath(root))
+        if path == root or path.startswith(root + os.sep):
+            return path
+    return None
+
+
+def _image_store_bytes(data, mime, original):
+    os.makedirs(IMAGE_UPLOAD_DIR, exist_ok=True)
+    stem = _safe_stem(original or "image")
+    ext = os.path.splitext(os.path.basename(original or ""))[1].lower()
+    if not re.match(r"^\.[a-z0-9]{1,6}$", ext):
+        ext = mimetypes.guess_extension(mime or "") or ".png"
+        if not re.match(r"^\.[a-z0-9]{1,6}$", ext):
+            ext = ".png"
+    name = "%s_%s_%s%s" % (
+        time.strftime("%Y%m%d_%H%M%S"), stem[:40], secrets.token_hex(3), ext
+    )
+    path = os.path.join(IMAGE_UPLOAD_DIR, name)
+    with open(path, "wb") as fh:
+        fh.write(data)
+    try:
+        os.chmod(path, 0o600)
+    except Exception:
+        pass
+    return name, mime or "image/png"
 
 
 def _load_memos():
@@ -2371,6 +2463,107 @@ class Handler(BaseHTTPRequestHandler):
                 500, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
             )
 
+    def _handle_images_list(self):
+        with _IMAGES_LOCK:
+            items = _load_images()
+        self._send_json(
+            200, json.dumps({"items": items}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_image_create(self):
+        body = self._read_json_body() or {}
+        prompt = str(body.get("prompt") or "").strip()
+        if not prompt:
+            self._send_json(400, b'{"error":"prompt required"}')
+            return
+        data = None
+        mime = str(body.get("mime") or "").strip()[:120]
+        original = str(body.get("fileName") or "").strip()
+        data_url = str(body.get("dataUrl") or "")
+        if data_url:
+            head, sep, payload = data_url.partition(",")
+            if not sep or ";base64" not in head:
+                self._send_json(400, b'{"error":"invalid image data"}')
+                return
+            try:
+                data = base64.b64decode(payload)
+            except Exception:
+                self._send_json(400, b'{"error":"invalid image data"}')
+                return
+            if not mime:
+                mime = head[5:].split(";")[0] or "image/png"
+        else:
+            path = _image_allowed_path(body.get("path"))
+            if path and os.path.isfile(path):
+                try:
+                    with open(path, "rb") as fh:
+                        data = fh.read(MAX_IMAGE_FILE_BYTES + 1)
+                except OSError as exc:
+                    self._send_json(400, json.dumps(
+                        {"error": str(exc)}, ensure_ascii=False
+                    ).encode("utf-8"))
+                    return
+                original = original or os.path.basename(path)
+                mime = mime or mimetypes.guess_type(path)[0] or "image/png"
+        if not data:
+            self._send_json(400, b'{"error":"image data or path required"}')
+            return
+        if len(data) > MAX_IMAGE_FILE_BYTES:
+            self._send_json(413, b'{"error":"image too large"}')
+            return
+        if not mime.startswith("image/"):
+            self._send_json(400, b'{"error":"not an image"}')
+            return
+        name, mime = _image_store_bytes(data, mime, original)
+        with _IMAGES_LOCK:
+            items = _load_images()
+            image = {
+                "id": _new_image_id(),
+                "prompt": prompt[:4000],
+                "file": name,
+                "mime": mime,
+                "model": str(body.get("model") or "").strip()[:120],
+                "source": (str(body.get("source") or "manual").strip() or "manual")[:60],
+                "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+            items.insert(0, image)
+            _save_images(items)
+        self._send_json(
+            200, json.dumps({"image": image}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_image_delete(self, iid):
+        with _IMAGES_LOCK:
+            items = _load_images()
+            remaining = [a for a in items if a.get("id") != iid]
+            if len(remaining) == len(items):
+                self._send_json(404, b'{"error":"not found"}')
+                return
+            _save_images(remaining)
+        self._send_json(200, b'{"ok":true}')
+
+    def _handle_image_media(self, iid):
+        with _IMAGES_LOCK:
+            items = _load_images()
+        image = next((a for a in items if a.get("id") == iid), None)
+        if not image or not image.get("file"):
+            self._send_json(404, b'{"error":"not found"}')
+            return
+        path = os.path.join(IMAGE_UPLOAD_DIR, os.path.basename(image["file"]))
+        if not os.path.isfile(path):
+            self._send_json(404, b'{"error":"file not found"}')
+            return
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError as exc:
+            self._send_json(400, json.dumps(
+                {"error": str(exc)}, ensure_ascii=False
+            ).encode("utf-8"))
+            return
+        mime = image.get("mime") or mimetypes.guess_type(path)[0] or "image/png"
+        self._send_bytes(200, data, mime)
+
     def _handle_system_monitor(self):
         self._send_json(
             200,
@@ -3565,6 +3758,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/articles":
                 self._handle_articles_list()
                 return
+            if path == "/api/images":
+                self._handle_images_list()
+                return
+            match = IMAGE_MEDIA_RE.match(path)
+            if match:
+                self._handle_image_media(unquote(match.group(1)))
+                return
             if path == "/api/bookshelf":
                 self._handle_bookshelf_list()
                 return
@@ -3673,6 +3873,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/articles":
                 self._handle_article_create()
+                return
+            if path == "/api/images":
+                self._handle_image_create()
                 return
             if path == "/api/bookshelf":
                 self._handle_bookshelf_add()
@@ -3844,6 +4047,10 @@ class Handler(BaseHTTPRequestHandler):
             match = ARTICLE_RE.match(path)
             if match:
                 self._handle_article_delete(unquote(match.group(1)))
+                return
+            match = IMAGE_RE.match(path)
+            if match:
+                self._handle_image_delete(unquote(match.group(1)))
                 return
             match = BOOKSHELF_RE.match(path)
             if match:

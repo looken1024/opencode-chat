@@ -37,6 +37,7 @@
       <button class="agent-tab" data-tab="bookshelf">📚 书架</button>
       <button class="agent-tab" data-tab="pension">💰 退休金计算器</button>
       <button class="agent-tab" data-tab="articles">📰 公众号文章</button>
+      <button class="agent-tab" data-tab="images">🖼️ 图像生成</button>
     </nav>
 
     <main class="agent-main">
@@ -150,6 +151,19 @@
           <div class="loading-state">加载中…</div>
         </div>
       </section>
+
+      <section class="agent-panel" id="panel-images" hidden>
+        <div class="notice" id="image-notice"></div>
+        <div class="task-list-head">
+          <span class="memo-count" id="image-count"></span>
+          <div class="task-head-actions">
+            <button class="btn primary" type="button" id="image-generate">＋ 生成图片</button>
+          </div>
+        </div>
+        <div class="image-grid" id="image-list">
+          <div class="loading-state">加载中…</div>
+        </div>
+      </section>
     </main>
 
     <div id="memo-modal" class="task-modal" hidden>
@@ -225,6 +239,15 @@
       </div>
     </div>
 
-    <script src="/user.js?v=20261216c"></script>
+    <div id="image-modal" class="image-modal" hidden>
+      <div class="image-modal-backdrop" id="image-modal-backdrop"></div>
+      <div class="image-modal-card">
+        <button class="image-modal-close" id="image-modal-close" type="button" title="关闭">×</button>
+        <img id="image-modal-img" src="" alt="图片预览" />
+        <div class="image-modal-prompt" id="image-modal-prompt"></div>
+      </div>
+    </div>
+
+    <script src="/user.js?v=20261216d"></script>
   </body>
 </html>
