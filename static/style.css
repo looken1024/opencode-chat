@@ -3772,3 +3772,42 @@ body.settings .pension-form .field label { margin-bottom: 10px; }
   max-width: 980px; margin: 0 auto; font-size: 12px;
   color: var(--text-3); line-height: 1.6;
 }
+
+
+/* 图像生成 */
+.image-grid {
+  column-count: 2; column-gap: 14px; max-width: 1100px; margin: 0 auto;
+}
+.image-card {
+  break-inside: avoid; margin: 0 0 14px; cursor: zoom-in;
+  border-radius: var(--r-sm); overflow: hidden; background: var(--surface-2);
+}
+.image-thumb {
+  width: 100%; height: auto; display: block; object-fit: contain;
+}
+.image-modal-actions { display: flex; justify-content: center; }
+.image-modal {
+  position: fixed; inset: 0; z-index: 70;
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+}
+.image-modal[hidden] { display: none !important; }
+.image-modal-backdrop { position: absolute; inset: 0; background: rgba(0,0,0,.72); }
+.image-modal-card {
+  position: relative; max-width: min(92vw, 1000px); max-height: 92vh;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.image-modal-card img {
+  max-width: 100%; max-height: 78vh; object-fit: contain;
+  border-radius: var(--r); background: var(--surface);
+}
+.image-modal-close {
+  position: absolute; top: -12px; right: -12px; z-index: 2;
+  width: 32px; height: 32px; border-radius: 50%; border: 0;
+  background: var(--surface); color: var(--text); font-size: 20px; cursor: pointer;
+}
+.image-modal-prompt {
+  max-height: 120px; overflow: auto; padding: 10px 12px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-sm); color: var(--text-2); font-size: 12px; line-height: 1.6;
+  white-space: pre-wrap; word-break: break-word;
+}

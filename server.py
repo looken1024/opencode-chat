@@ -2549,7 +2549,9 @@ class Handler(BaseHTTPRequestHandler):
         if not image or not image.get("file"):
             self._send_json(404, b'{"error":"not found"}')
             return
-        path = os.path.join(IMAGE_UPLOAD_DIR, os.path.basename(image["file"]))
+        path = _image_allowed_path(image["file"])
+        if not path:
+            path = os.path.join(IMAGE_UPLOAD_DIR, os.path.basename(image["file"]))
         if not os.path.isfile(path):
             self._send_json(404, b'{"error":"file not found"}')
             return

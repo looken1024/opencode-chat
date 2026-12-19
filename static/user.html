@@ -10,7 +10,7 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="/style.css?v=20261216d" />
+    <link rel="stylesheet" href="/style.css?v=20261216g" />
     <script src="/no-swipe.js?v=20261212b"></script>
     <script src="/theme-sync.js?v=20261214a"></script>
     <script>
@@ -33,11 +33,11 @@
     </header>
 
     <nav class="agent-tabs" id="user-tabs">
-      <button class="agent-tab active" data-tab="memo">📝 备忘录</button>
+      <button class="agent-tab active" data-tab="images">🖼️ 图像生成</button>
+      <button class="agent-tab" data-tab="memo">📝 备忘录</button>
       <button class="agent-tab" data-tab="bookshelf">📚 书架</button>
       <button class="agent-tab" data-tab="pension">💰 退休金计算器</button>
       <button class="agent-tab" data-tab="articles">📰 公众号文章</button>
-      <button class="agent-tab" data-tab="images">🖼️ 图像生成</button>
     </nav>
 
     <main class="agent-main">
@@ -244,10 +244,55 @@
       <div class="image-modal-card">
         <button class="image-modal-close" id="image-modal-close" type="button" title="关闭">×</button>
         <img id="image-modal-img" src="" alt="图片预览" />
+        <div class="image-modal-actions">
+          <button class="btn primary" id="image-modal-download" type="button">下载图片</button>
+        </div>
         <div class="image-modal-prompt" id="image-modal-prompt"></div>
       </div>
     </div>
 
-    <script src="/user.js?v=20261216d"></script>
+    <div id="image-gen-modal" class="task-modal" hidden>
+      <div class="task-modal-backdrop" id="image-gen-modal-backdrop"></div>
+      <div class="task-modal-card" role="dialog" aria-modal="true" aria-labelledby="image-gen-modal-title">
+        <div class="task-modal-head">
+          <h2 id="image-gen-modal-title">生成图片</h2>
+          <button class="task-modal-close" id="image-gen-modal-close" type="button" title="关闭">×</button>
+        </div>
+        <form class="task-form" id="image-gen-form">
+          <div class="field">
+            <label for="image-gen-topic">主题</label>
+            <textarea id="image-gen-topic" rows="4" placeholder="描述你想生成的画面，例如：清晨的颐和园昆明湖"></textarea>
+          </div>
+          <div class="default-grid">
+            <div class="field">
+              <label for="image-gen-size">尺寸</label>
+              <select id="image-gen-size">
+                <option value="1280x720">横版 16:9（1280×720）</option>
+                <option value="1024x1024">方形 1:1（1024×1024）</option>
+                <option value="720x1280">竖版 9:16（720×1280）</option>
+                <option value="1024x768">横版 4:3（1024×768）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="image-gen-style">风格</label>
+              <select id="image-gen-style">
+                <option value="电影级写实">电影级写实</option>
+                <option value="3D动画 / 皮克斯风格">3D动画 / 皮克斯风格</option>
+                <option value="国风水墨">国风水墨</option>
+                <option value="动漫插画">动漫插画</option>
+                <option value="产品摄影">产品摄影</option>
+              </select>
+            </div>
+          </div>
+          <div class="task-form-actions">
+            <button class="btn primary" type="submit">确认并发送到会话</button>
+            <button class="btn" type="button" id="image-gen-cancel">取消</button>
+          </div>
+          <div class="task-error" id="image-gen-error" hidden></div>
+        </form>
+      </div>
+    </div>
+
+    <script src="/user.js?v=20261216h"></script>
   </body>
 </html>

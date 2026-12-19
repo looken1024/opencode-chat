@@ -3234,7 +3234,8 @@
   bind();
   connectEvents();
   try {
-    if (new URLSearchParams(location.search).get("articlePrompt")) {
+    var bootParams = new URLSearchParams(location.search);
+    if (bootParams.get("articlePrompt")) {
       var articlePrompt = sessionStorage.getItem("occhat.articlePrompt");
       if (articlePrompt) {
         els.input.value = articlePrompt;
@@ -3242,6 +3243,9 @@
         autoGrow();
         updateSendState();
         els.input.focus();
+        if (bootParams.get("autosend") === "1") {
+          setTimeout(function () { sendText(articlePrompt); }, 300);
+        }
       }
     }
   } catch (e) {}
