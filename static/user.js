@@ -1121,13 +1121,17 @@
   }
 
   var bkZoom = 1;
+  var bkStageW = 1000;
+  var bkStageH = 500;
 
   function bkApplyZoom() {
-    var content = $("bk-zoom-content");
-    if (content) {
-      content.style.transform = "scale(" + bkZoom + ")";
-      content.style.width = (100 / bkZoom) + "%";
+    var scroll = $("bk-scroll-area");
+    var stage = $("bk-stage");
+    if (scroll) {
+      scroll.style.width = Math.round(bkStageW * bkZoom) + "px";
+      scroll.style.height = Math.round(bkStageH * bkZoom) + "px";
     }
+    if (stage) stage.style.transform = "scale(" + bkZoom + ")";
   }
 
   function bkSetZoom(value) {
@@ -1140,11 +1144,11 @@
     var edges = [];
     var leaf = 0;
     function walk(node, depth, parent) {
-      var item = { node: node, x: depth * 200 + 20, y: 0, parent: parent };
+      var item = { node: node, x: depth * 280 + 20, y: 0, parent: parent };
       nodes.push(item);
       var kids = node.children || [];
       if (!kids.length) {
-        item.y = leaf * 58 + 34;
+        item.y = leaf * 150 + 75;
         leaf += 1;
       } else {
         var ys = [];
@@ -1158,35 +1162,7 @@
       return item;
     }
     walk(root || {}, 0, null);
-    return { nodes: nodes, edges: edges, height: Math.max(leaf * 58 + 70, 320) };
-  }
-
-  function bkFind(root, id) {
-    if (!root) return null;
-    if (String(root.id || "") === String(id)) return root;
-    var kids = root.children || [];
-    for (var i = 0; i < kids.length; i++) {
-      var found = bkFind(kids[i], id);
-      if (found) return found;
-    }
-    return null;
-  }
-
-  function bkLeafNodes(node, out) {
-    if (!node) return out;
-    var kids = node.children || [];
-    if (!kids.length) out.push(node);
-    else kids.forEach(function (child) { bkLeafNodes(child, out); });
-    return out;
-  }
-
-  function bkLeafCard(node) {
-    var enriched = node.status === "expanded" ? " enriched" : "";
-    return '<div class="bk-leaf-card' + enriched + '">' +
-      '<div class="bk-leaf-title">' + esc(node.title || "知识点") + "</div>" +
-      '<div class="bk-leaf-summary">' + esc(node.summary || "") + "</div>" +
-      (node.analysis ? '<div class="bk-leaf-analysis">' + esc(node.analysis) + "</div>" : "") +
-      "</div>";
+    return { nodes: nodes, edges: edges, height: Math.max(leaf * 150 + 130, 400) };
   }
 
   function bkRenderMap() {
@@ -1194,35 +1170,56 @@
     if (!wrap || !bkTree) return;
     var layout = bkCollect(bkTree);
     var width = 0;
-    layout.nodes.forEach(function (n) { width = Math.max(width, n.x + 190); });
-    var svg = '<svg class="bl-map-canvas" width="' + (width + 20) + '" height="' +
-      layout.height + '" xmlns="http://www.w3.org/2000/svg">';
+    layout.nodes.forEach(function (n) { width = Math.max(width, n.x + 280); });
+    var height = layout.height;
+    bkStageW = width + 20;
+    bkStageH = height + 20;
+
+    var lines = '<svg class="bk-lines" width="' + bkStageW + '" height="' + bkStageH +
+      '" xmlns="http://www.w3.org/2000/svg">';
     layout.edges.forEach(function (e) {
-      svg += '<path class="bl-edge" d="M' + (e.from.x + 170) + "," + e.from.y +
-        " C" + (e.from.x + 185) + "," + e.from.y + " " + (e.to.x - 15) + "," +
-        e.to.y + " " + e.to.x + "," + e.to.y + '"/>';
+      var fx = e.from.x + 180;
+      var fy = e.from.y;
+      var tx = e.to.x;
+      var ty = e.to.y;
+      lines += '<path class="bl-edge" d="M' + fx + "," + fy + " C" + (fx + 30) +
+        "," + fy + " " + (tx - 30) + "," + ty + " " + tx + "," + ty + '"/>';
     });
+    lines += "</svg>";
+
+    var nodesHtml = "";
     layout.nodes.forEach(function (n) {
-      var cls = "bl-node";
-      if (n.node.status === "expanded") cls += " enriched";
-      if (String(n.node.id || "") === bkSelectedId) cls += " selected";
-      var label = String(n.node.title || "").slice(0, 14);
-      svg += '<g class="' + cls + '" data-id="' + esc(n.node.id || "") + '">' +
-        '<rect x="' + n.x + '" y="' + (n.y - 19) + '" width="170" height="38" rx="6"/>' +
-        '<text x="' + (n.x + 10) + '" y="' + (n.y + 4) + '">' + esc(label) + "</text></g>";
+      var node = n.node || {};
+      var kids = node.children || [];
+      var selected = String(node.id || "") === bkSelectedId ? " selected" : "";
+      var enriched = node.status === "expanded" ? " enriched" : "";
+      if (!kids.length) {
+        nodesHtml +=
+          '<div class="bk-leaf-card' + selected + enriched + '" data-id="' +
+          esc(node.id || "") + '" style="left:' + n.x + 'px;top:' + (n.y - 60) +
+          'px;width:260px">' +
+            '<div class="bk-leaf-title">' + esc(node.title || "知识点") + "</div>" +
+            '<div class="bk-leaf-summary">' + esc(node.summary || "") + "</div>" +
+            (node.analysis ? '<div class="bk-leaf-analysis">' + esc(node.analysis) +
+              "</div>" : "") +
+          "</div>";
+      } else {
+        nodesHtml +=
+          '<div class="bk-branch-node' + selected + enriched + '" data-id="' +
+          esc(node.id || "") + '" style="left:' + n.x + 'px;top:' + (n.y - 22) +
+          'px;width:180px">' + esc(node.title || "") + "</div>";
+      }
     });
-    svg += "</svg>";
-    var selected = bkFind(bkTree, bkSelectedId) || bkTree;
-    var leaves = bkLeafNodes(selected, []);
-    var cards =
-      '<div class="bk-leaf-cards-head">' + esc(selected.title || "知识框架") +
-      " · " + leaves.length + " 个知识点</div>" +
-      '<div class="bk-leaf-cards">';
-    leaves.forEach(function (leaf) { cards += bkLeafCard(leaf); });
-    cards += "</div>";
-    wrap.innerHTML = '<div class="bk-zoom-content" id="bk-zoom-content">' +
-      svg + cards + "</div>";
-    bkApplyZoom();
+
+    wrap.innerHTML =
+      '<div class="bk-scroll-area" id="bk-scroll-area" style="width:' +
+      Math.round(bkStageW * bkZoom) + "px;height:" + Math.round(bkStageH * bkZoom) +
+      'px">' +
+        '<div class="bk-stage" id="bk-stage" style="width:' + bkStageW +
+        "px;height:" + bkStageH + "px;transform:scale(" + bkZoom + ')">' +
+          lines + nodesHtml +
+        "</div>" +
+      "</div>";
   }
 
   var blModeTabs = $("bl-mode-tabs");
@@ -1247,7 +1244,7 @@
   var bkCanvasWrap = $("bl-map-canvas-wrap");
   if (bkCanvasWrap) {
     bkCanvasWrap.addEventListener("click", function (e) {
-      var node = e.target.closest ? e.target.closest(".bl-node") : null;
+      var node = e.target.closest ? e.target.closest(".bk-branch-node, .bk-leaf-card") : null;
       if (!node) return;
       bkSelectedId = node.getAttribute("data-id") || "root";
       bkRenderMap();

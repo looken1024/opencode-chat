@@ -4008,3 +4008,20 @@ body.settings .pension-form .field label { margin-bottom: 10px; }
   margin: 16px 0 8px; font-size: 13px; font-weight: 600;
   color: var(--accent-ink); padding-top: 12px; border-top: 1px dashed var(--border);
 }
+
+
+/* 脑图内嵌知识点卡片 */
+.bk-scroll-area { position: relative; overflow: hidden; }
+.bk-stage { position: relative; transform-origin: top left; }
+.bk-lines { position: absolute; left: 0; top: 0; }
+.bk-branch-node {
+  position: absolute; box-sizing: border-box; padding: 10px 12px;
+  border-radius: var(--r-sm); background: var(--surface-2);
+  border: 1px solid var(--border); color: var(--text);
+  font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.bk-branch-node:hover, .bk-leaf-card:hover { border-color: var(--accent); }
+.bk-branch-node.selected { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+.bk-branch-node.enriched { border-style: dashed; }
+.bk-leaf-card { position: absolute; box-sizing: border-box; max-height: 124px; overflow: auto; }
+.bk-leaf-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
