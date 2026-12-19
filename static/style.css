@@ -3856,3 +3856,90 @@ body.settings .pension-form .field label { margin-bottom: 10px; }
 }
 .bl-option { flex: 1 1 200px; text-align: left; }
 .bl-option.finish { flex: 0 0 100%; text-align: center; }
+
+
+/* 学本书 · 历史 */
+.booklearn-history-head {
+  display: flex; align-items: center; justify-content: space-between;
+  max-width: 980px; margin: 22px auto 10px;
+}
+.booklearn-history-head h3 { margin: 0; font-size: 14px; color: var(--text-2); }
+.booklearn-history {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px; max-width: 980px; margin: 0 auto;
+}
+.bl-history-item {
+  padding: 12px 14px; border-radius: var(--r-sm); cursor: pointer;
+  background: var(--surface); border: 1px solid var(--border);
+}
+.bl-history-item:hover { border-color: var(--accent); }
+.bl-history-title { font-size: 14px; font-weight: 600; color: var(--text); }
+.bl-history-meta { margin-top: 4px; font-size: 11px; color: var(--text-3); }
+.bl-history-preview { margin-top: 8px; font-size: 12px; line-height: 1.5; color: var(--text-2); }
+
+
+/* 学本书 · 知识地图 */
+.bl-mode-tabs {
+  display: flex; gap: 8px; max-width: 1100px; margin: 0 auto 16px;
+  border-bottom: 1px solid var(--border);
+}
+.bl-mode {
+  border: 0; background: transparent; color: var(--text-3);
+  padding: 8px 14px; cursor: pointer; font: inherit; font-size: 13px;
+  border-bottom: 2px solid transparent;
+}
+.bl-mode.active { color: var(--accent-ink); border-bottom-color: var(--accent); font-weight: 600; }
+.bl-map-layout {
+  display: grid; grid-template-columns: 220px 1fr; gap: 14px;
+  max-width: 1200px; margin: 0 auto; align-items: start;
+}
+.bl-map-side {
+  border-right: 1px solid var(--border); padding-right: 12px;
+  max-height: 68vh; overflow: auto;
+}
+.bl-map-list { display: flex; flex-direction: column; gap: 8px; }
+.bl-map-item {
+  padding: 10px 12px; border-radius: var(--r-sm); cursor: pointer;
+  background: var(--surface); border: 1px solid var(--border);
+}
+.bl-map-item.active { border-color: var(--accent); background: var(--accent-soft); }
+.bl-map-item-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.bl-map-item-meta { margin-top: 4px; font-size: 11px; color: var(--text-3); }
+.bl-map-main { min-width: 0; }
+.bl-map-canvas-wrap {
+  overflow: auto; max-height: 56vh; min-height: 340px;
+  border: 1px solid var(--border); border-radius: var(--r);
+  background: var(--surface); padding: 12px;
+}
+.bl-map-canvas { display: block; }
+.bl-node { cursor: pointer; }
+.bl-node rect { fill: var(--surface-2); stroke: var(--border); stroke-width: 1.2; }
+.bl-node text { fill: var(--text); font-size: 12px; }
+.bl-node:hover rect { stroke: var(--accent); }
+.bl-node.selected rect { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
+.bl-node.enriched rect { stroke: var(--accent); stroke-dasharray: 4 2; }
+.bl-edge { stroke: var(--border-2); stroke-width: 1.2; fill: none; }
+.bl-map-detail { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.bl-detail-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-sm); padding: 14px;
+}
+.bl-detail-title { font-size: 15px; font-weight: 600; color: var(--text); }
+.bl-detail-summary { margin-top: 6px; font-size: 13px; line-height: 1.7; color: var(--text-2); }
+.bl-detail-label { margin: 14px 0 6px; font-size: 11px; color: var(--text-3); text-transform: uppercase; }
+.bl-question {
+  display: block; width: 100%; text-align: left; margin-top: 6px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: var(--r-xs); padding: 9px 11px; cursor: pointer;
+  color: var(--text); font: inherit; font-size: 13px;
+}
+.bl-question:hover { border-color: var(--accent); }
+.bl-analysis {
+  margin-top: 8px; padding: 12px; border-radius: var(--r-xs);
+  background: var(--accent-soft); color: var(--text);
+  font-size: 13px; line-height: 1.8; white-space: pre-wrap;
+}
+@media (max-width: 760px) {
+  .bl-map-layout { grid-template-columns: 1fr; }
+  .bl-map-side { border-right: 0; border-bottom: 1px solid var(--border); padding: 0 0 12px; max-height: 180px; }
+}

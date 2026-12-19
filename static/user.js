@@ -809,7 +809,7 @@
   function blShowView() {
     var learn = $("booklearn-learn");
     var picker = $("booklearn-picker");
-    var active = blState && blState.status === "learning" && blState.current;
+    var active = blState && (blState.status === "learning" || blState.status === "review") && blState.current;
     if (learn) learn.hidden = !active;
     if (picker) picker.hidden = !!active;
   }
@@ -838,6 +838,48 @@
     }).catch(function (e) {
       box.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + "</div>";
     });
+  }
+
+  function blLoadHistory() {
+    var box = $("booklearn-history");
+    if (!box) return;
+    api("/api/booklearn/history", "GET").then(function (d) {
+      var items = d.items || [];
+      if (!items.length) {
+        box.innerHTML = '<div class="empty">还没有学完的书。完成后会自动记录在这里。</div>';
+        return;
+      }
+      var html = "";
+      items.forEach(function (item, i) {
+        var preview = String(item.recap || "").replace(/\s+/g, " ").slice(0, 80);
+        html +=
+          '<div class="bl-history-item" data-i="' + i + '">' +
+            '<div class="bl-history-title">《' + esc(item.book || "") + '》</div>' +
+            '<div class="bl-history-meta">' + esc(item.finished || "") +
+              " · " + (Number(item.rounds) || 0) + " 轮 · " +
+              (item.knowledge || []).length + " 个知识点</div>" +
+            '<div class="bl-history-preview">' + esc(preview) + "</div>" +
+          "</div>";
+      });
+      box.innerHTML = html;
+      box._items = items;
+    }).catch(function () {});
+  }
+
+  function blReview(item) {
+    blState = {
+      status: "review",
+      book: item.book || "",
+      author: item.author || "",
+      history: item.history || [],
+      knowledge: item.knowledge || [],
+      recap: item.recap || "",
+      recordId: item.id || "",
+      current: { text: "", options: [] },
+    };
+    blSaveState();
+    blShowView();
+    blRender();
   }
 
   function blStart(book, author) {
@@ -886,13 +928,18 @@
     stream.innerHTML = html;
     stream.scrollTop = stream.scrollHeight;
 
-    if (blState.status === "completed") {
+    if (blState.status === "completed" || blState.status === "review") {
       opts.innerHTML =
         '<div class="bl-recap"><div class="bl-label">本书总结</div><div class="bl-text">' +
         esc(blState.recap || "") + '</div></div>' +
-        '<button class="btn primary" type="button" id="bl-again">再学一本</button>';
+        '<button class="btn primary" type="button" id="bl-again">' +
+        (blState.status === "review" ? "返回书单" : "再学一本") + "</button>";
+      var restartBtn = $("booklearn-restart");
+      if (restartBtn) restartBtn.textContent = blState.status === "review" ? "返回书单" : "换本书";
       return;
     }
+    var restartBtn2 = $("booklearn-restart");
+    if (restartBtn2) restartBtn2.textContent = "换本书";
     var current = blState.current || {};
     var optionsHtml = "";
     (current.options || []).forEach(function (o) {
@@ -914,11 +961,13 @@
     if (id === "finish") {
       api("/api/booklearn/step", "POST", {
         book: blState.book,
+        author: blState.author || "",
         history: blState.history,
         selection: { id: "finish", label: chosen.label },
       }).then(function (res) {
         blState.status = "completed";
         blState.recap = res.text || "";
+        blState.recordId = res.recordId || "";
         blSaveState();
         blRender();
       }).catch(function (e) {
@@ -955,6 +1004,7 @@
     blSaveState();
     blShowView();
     blLoadBooks([]);
+    blLoadHistory();
   }
 
   var blBooksEl = $("booklearn-books");
@@ -974,6 +1024,18 @@
   }
   var blRefresh = $("booklearn-refresh");
   if (blRefresh) blRefresh.addEventListener("click", function () { blLoadBooks([]); });
+  var blHistoryRefresh = $("bl-history-refresh");
+  if (blHistoryRefresh) blHistoryRefresh.addEventListener("click", blLoadHistory);
+  var blHistoryEl = $("booklearn-history");
+  if (blHistoryEl) {
+    blHistoryEl.addEventListener("click", function (e) {
+      var item = e.target.closest ? e.target.closest(".bl-history-item") : null;
+      if (!item) return;
+      var list = blHistoryEl._items || [];
+      var selected = list[Number(item.getAttribute("data-i"))];
+      if (selected) blReview(selected);
+    });
+  }
   var blCustomGo = $("booklearn-custom-go");
   if (blCustomGo) {
     blCustomGo.addEventListener("click", function () {
@@ -993,6 +1055,240 @@
   }
   var blRestartBtn = $("booklearn-restart");
   if (blRestartBtn) blRestartBtn.addEventListener("click", blRestart);
+
+  var BK_MODE_KEY = "occhat.booklearn.mode";
+  var bkMode = "choice";
+  var bkTree = null;
+  var bkSlug = "";
+  var bkSelectedId = "root";
+
+  function bkLoadMode() {
+    try { bkMode = localStorage.getItem(BK_MODE_KEY) || "choice"; } catch (e) { bkMode = "choice"; }
+    if (bkMode !== "map") bkMode = "choice";
+    bkApplyMode();
+  }
+
+  function bkApplyMode() {
+    var tabs = document.querySelectorAll("#bl-mode-tabs .bl-mode");
+    for (var i = 0; i < tabs.length; i++) {
+      tabs[i].classList.toggle("active", tabs[i].getAttribute("data-mode") === bkMode);
+    }
+    var choice = $("bl-choice-view");
+    var map = $("bl-map-view");
+    if (choice) choice.hidden = bkMode !== "choice";
+    if (map) map.hidden = bkMode !== "map";
+    if (bkMode === "map") bkLoadList();
+  }
+
+  function bkLoadList() {
+    var box = $("bl-map-list");
+    if (!box) return;
+    box.innerHTML = '<div class="loading-state">加载中…</div>';
+    api("/api/bookmap/list", "GET").then(function (d) {
+      var items = d.items || [];
+      if (!items.length) {
+        box.innerHTML = '<div class="empty">还没有知识体系。输入书名生成骨架。</div>';
+        return;
+      }
+      var html = "";
+      items.forEach(function (item, i) {
+        html +=
+          '<div class="bl-map-item' + (item.slug === bkSlug ? " active" : "") +
+          '" data-slug="' + esc(item.slug) + '">' +
+            '<div class="bl-map-item-title">' + esc(item.book || "未命名") + "</div>" +
+            '<div class="bl-map-item-meta">' + esc(item.author || "") + " · " +
+              esc((item.updated || item.created || "").slice(0, 10)) + "</div>" +
+          "</div>";
+      });
+      box.innerHTML = html;
+    }).catch(function (e) {
+      box.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + "</div>";
+    });
+  }
+
+  function bkOpen(slug) {
+    var wrap = $("bl-map-canvas-wrap");
+    if (wrap) wrap.innerHTML = '<div class="loading-state">加载知识地图…</div>';
+    api("/api/bookmap/tree?slug=" + encodeURIComponent(slug), "GET").then(function (d) {
+      bkSlug = slug;
+      bkTree = d.root || {};
+      bkSelectedId = "root";
+      bkLoadList();
+      bkRenderMap();
+      bkRenderDetail();
+    }).catch(function (e) {
+      blNotify("加载失败：" + e.message, true);
+    });
+  }
+
+  function bkCreate() {
+    var book = $("bl-map-book").value.trim();
+    var author = $("bl-map-author").value.trim();
+    if (!book) { blNotify("请输入书名。", true); return; }
+    blNotify("正在生成知识骨架…");
+    api("/api/bookmap/create", "POST", { book: book, author: author }).then(function (d) {
+      $("bl-map-book").value = "";
+      $("bl-map-author").value = "";
+      bkOpen(d.slug);
+    }).catch(function (e) {
+      blNotify("生成失败：" + e.message, true);
+    });
+  }
+
+  function bkCollect(root) {
+    var nodes = [];
+    var edges = [];
+    var leaf = 0;
+    function walk(node, depth, parent) {
+      var item = { node: node, x: depth * 200 + 20, y: 0, parent: parent };
+      nodes.push(item);
+      var kids = node.children || [];
+      if (!kids.length) {
+        item.y = leaf * 58 + 34;
+        leaf += 1;
+      } else {
+        var ys = [];
+        kids.forEach(function (k) {
+          var child = walk(k, depth + 1, item);
+          ys.push(child.y);
+          edges.push({ from: item, to: child });
+        });
+        item.y = ys.reduce(function (a, b) { return a + b; }, 0) / ys.length;
+      }
+      return item;
+    }
+    walk(root || {}, 0, null);
+    return { nodes: nodes, edges: edges, height: Math.max(leaf * 58 + 70, 320) };
+  }
+
+  function bkRenderMap() {
+    var wrap = $("bl-map-canvas-wrap");
+    if (!wrap || !bkTree) return;
+    var layout = bkCollect(bkTree);
+    var width = 0;
+    layout.nodes.forEach(function (n) { width = Math.max(width, n.x + 190); });
+    var svg = '<svg class="bl-map-canvas" width="' + (width + 20) + '" height="' +
+      layout.height + '" xmlns="http://www.w3.org/2000/svg">';
+    layout.edges.forEach(function (e) {
+      svg += '<path class="bl-edge" d="M' + (e.from.x + 170) + "," + e.from.y +
+        " C" + (e.from.x + 185) + "," + e.from.y + " " + (e.to.x - 15) + "," +
+        e.to.y + " " + e.to.x + "," + e.to.y + '"/>';
+    });
+    layout.nodes.forEach(function (n) {
+      var cls = "bl-node";
+      if (String(n.node.id || "") === bkSelectedId) cls += " selected";
+      if (n.node.status === "expanded") cls += " enriched";
+      var label = String(n.node.title || "").slice(0, 14);
+      svg += '<g class="' + cls + '" data-id="' + esc(n.node.id || "") + '">' +
+        '<rect x="' + n.x + '" y="' + (n.y - 19) + '" width="170" height="38" rx="6"/>' +
+        '<text x="' + (n.x + 10) + '" y="' + (n.y + 4) + '">' + esc(label) + "</text></g>";
+    });
+    svg += "</svg>";
+    wrap.innerHTML = svg;
+  }
+
+  function bkFind(root, id) {
+    if (!root) return null;
+    if (String(root.id || "") === String(id)) return root;
+    var kids = root.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      var found = bkFind(kids[i], id);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function bkRenderDetail() {
+    var box = $("bl-map-detail");
+    if (!box || !bkTree) return;
+    var node = bkFind(bkTree, bkSelectedId) || bkTree;
+    var html =
+      '<div class="bl-detail-card">' +
+        '<div class="bl-detail-title">' + esc(node.title || "") + "</div>" +
+        '<div class="bl-detail-summary">' + esc(node.summary || "暂无概述") + "</div>" +
+        '<div class="bl-detail-label">深入问题</div>' +
+        '<button class="btn mini" type="button" id="bk-ask">生成深入问题</button>';
+    var questions = node.questions || [];
+    if (questions.length) {
+      html += '<div class="bl-detail-label">选择一个问题继续分析</div>';
+      questions.forEach(function (q) {
+        html += '<button class="bl-question" type="button" data-qid="' + esc(q.id) +
+          '" data-qtext="' + esc(q.text) + '">' + esc(q.text) + "</button>";
+      });
+    }
+    if (node.analysis) {
+      html += '<div class="bl-detail-label">深入分析</div><div class="bl-analysis">' +
+        esc(node.analysis) + "</div>";
+    }
+    html += "</div>";
+    box.innerHTML = html;
+  }
+
+  function bkAsk() {
+    if (!bkSlug || !bkSelectedId) return;
+    api("/api/bookmap/select", "POST", { slug: bkSlug, nodeId: bkSelectedId }).then(function (d) {
+      var node = bkFind(bkTree, bkSelectedId);
+      if (node) node.questions = d.questions || [];
+      bkRenderDetail();
+    }).catch(function (e) {
+      blNotify("生成问题失败：" + e.message, true);
+    });
+  }
+
+  function bkAnalyze(qid, qtext) {
+    if (!bkSlug || !bkSelectedId) return;
+    blNotify("正在深入分析…");
+    api("/api/bookmap/analyze", "POST", {
+      slug: bkSlug, nodeId: bkSelectedId, questionId: qid, questionText: qtext,
+    }).then(function (d) {
+      bkTree = d.root || bkTree;
+      bkRenderMap();
+      bkRenderDetail();
+      blNotify("知识体系已更新并持久化");
+    }).catch(function (e) {
+      blNotify("分析失败：" + e.message, true);
+    });
+  }
+
+  var blModeTabs = $("bl-mode-tabs");
+  if (blModeTabs) {
+    blModeTabs.addEventListener("click", function (e) {
+      var btn = e.target.closest ? e.target.closest(".bl-mode") : null;
+      if (!btn) return;
+      bkMode = btn.getAttribute("data-mode");
+      try { localStorage.setItem(BK_MODE_KEY, bkMode); } catch (err) {}
+      bkApplyMode();
+    });
+  }
+  var bkRefresh = $("bl-map-refresh");
+  if (bkRefresh) bkRefresh.addEventListener("click", bkLoadList);
+  var bkCreateBtn = $("bl-map-create");
+  if (bkCreateBtn) bkCreateBtn.addEventListener("click", bkCreate);
+  var bkListEl = $("bl-map-list");
+  if (bkListEl) {
+    bkListEl.addEventListener("click", function (e) {
+      var item = e.target.closest ? e.target.closest(".bl-map-item") : null;
+      if (item) bkOpen(item.getAttribute("data-slug"));
+    });
+  }
+  var bkCanvasWrap = $("bl-map-canvas-wrap");
+  if (bkCanvasWrap) {
+    bkCanvasWrap.addEventListener("click", function (e) {
+      var node = e.target.closest ? e.target.closest(".bl-node") : null;
+      if (!node) return;
+      bkSelectedId = node.getAttribute("data-id") || "root";
+      bkRenderMap();
+      bkRenderDetail();
+    });
+  }
+  var bkDetail = $("bl-map-detail");
+  if (bkDetail) {
+    bkDetail.addEventListener("click", function (e) {
+      if (e.target && e.target.id === "bk-ask") { bkAsk(); return; }
+      var q = e.target.closest ? e.target.closest(".bl-question") : null;
+      if (q) bkAnalyze(q.getAttribute("data-qid"), q.getAttribute("data-qtext"));
+    });
+  }
 
   var PENSION_MONTHS = {
     50: 195, 51: 190, 52: 185, 53: 180, 54: 175, 55: 170,
@@ -1119,5 +1415,9 @@
   loadImages();
   blLoadState();
   blShowView();
-  if ($("booklearn-picker") && !$("booklearn-picker").hidden) blLoadBooks([]);
+  bkLoadMode();
+  if (bkMode === "choice" && $("booklearn-picker") && !$("booklearn-picker").hidden) {
+    blLoadBooks([]);
+    blLoadHistory();
+  }
 })();

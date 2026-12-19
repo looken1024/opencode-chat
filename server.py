@@ -150,6 +150,9 @@ IMAGES_FILE = os.environ.get(
 BOOKLEARN_HISTORY_FILE = os.environ.get(
     "WEB_BOOKLEARN_HISTORY_FILE", os.path.join(BASE_DIR, "booklearn_history.json")
 )
+BOOK_KNOWLEDGE_DIR = os.environ.get(
+    "WEB_BOOK_KNOWLEDGE_DIR", "/home/work/book-knowledge"
+)
 IMAGE_UPLOAD_DIR = os.environ.get(
     "WEB_IMAGE_UPLOAD_DIR", os.path.join(UPLOAD_DIR, "images")
 )
@@ -529,6 +532,7 @@ _BOOKSHELF_LOCK = threading.Lock()
 _ARTICLES_LOCK = threading.Lock()
 _IMAGES_LOCK = threading.Lock()
 _BL_HISTORY_LOCK = threading.Lock()
+_BK_LOCK = threading.Lock()
 
 
 def _load_articles():
@@ -1702,7 +1706,7 @@ _BOOKLEARN_CACHE_LOCK = threading.Lock()
 
 def _bl_history_text(history):
     lines = []
-    for idx, item in enumerate(history[-8:]):
+    for idx, item in enumerate(history[-4:]):
         if not isinstance(item, dict):
             continue
         lines.append(
@@ -1770,6 +1774,136 @@ def _bl_prefetch(book, history, option, rounds):
             pass
 
     threading.Thread(target=worker, daemon=True).start()
+
+
+def _bk_slug(book):
+    raw = str(book or "").strip()
+    base = re.sub(r"[^\w\u4e00-\u9fff]+", "-", raw).strip("-")[:60] or "book"
+    return base + "_" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
+
+
+def _bk_dir(slug):
+    if not re.match(r"^[A-Za-z0-9_\-\u4e00-\u9fff]+$", str(slug or "")):
+        return None
+    root = os.path.realpath(BOOK_KNOWLEDGE_DIR)
+    path = os.path.realpath(os.path.join(BOOK_KNOWLEDGE_DIR, str(slug)))
+    if path == root or not path.startswith(root + os.sep):
+        return None
+    return path
+
+
+def _bk_load(folder, name, default):
+    path = os.path.join(folder, name)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return default
+
+
+def _bk_save(folder, name, value):
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, name)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(value, fh, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(tmp, 0o600)
+    except Exception:
+        pass
+    os.replace(tmp, path)
+
+
+def _bk_append_event(folder, event):
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "events.jsonl")
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+
+def _bk_new_id():
+    return "n_" + secrets.token_hex(4)
+
+
+def _bk_normalize_node(raw, depth=0, counter=None):
+    if counter is None:
+        counter = [0]
+    if not isinstance(raw, dict) or counter[0] >= 40:
+        return None
+    title = str(raw.get("title") or "").strip()[:120]
+    if not title:
+        return None
+    counter[0] += 1
+    node = {
+        "id": str(raw.get("id") or _bk_new_id())[:40],
+        "title": title,
+        "summary": str(raw.get("summary") or raw.get("description") or "").strip()[:600],
+        "status": str(raw.get("status") or "skeleton")[:20],
+        "depth": depth,
+        "questions": [],
+        "analysis": "",
+        "children": [],
+    }
+    children = raw.get("children")
+    if isinstance(children, list) and depth < 3:
+        for child in children:
+            normalized = _bk_normalize_node(child, depth + 1, counter)
+            if normalized:
+                node["children"].append(normalized)
+    return node
+
+
+def _bk_normalize_tree(data, book, author):
+    root_raw = data.get("root") if isinstance(data, dict) else None
+    if not isinstance(root_raw, dict):
+        root_raw = data if isinstance(data, dict) else {}
+    counter = [0]
+    root = _bk_normalize_node(root_raw, 0, counter)
+    if not root:
+        root = {
+            "id": "root", "title": str(book)[:120], "summary": "",
+            "status": "skeleton", "depth": 0, "questions": [],
+            "analysis": "", "children": [],
+        }
+    root["id"] = "root"
+    root["title"] = str(book)[:120]
+    return root
+
+
+def _bk_find_node(node, node_id):
+    if not isinstance(node, dict):
+        return None
+    if str(node.get("id") or "") == str(node_id):
+        return node
+    for child in (node.get("children") or []):
+        found = _bk_find_node(child, node_id)
+        if found:
+            return found
+    return None
+
+
+def _bk_list():
+    try:
+        names = os.listdir(BOOK_KNOWLEDGE_DIR)
+    except Exception:
+        return []
+    out = []
+    for name in names:
+        folder = _bk_dir(name)
+        if not folder or not os.path.isdir(folder):
+            continue
+        meta = _bk_load(folder, "meta.json", {})
+        if not isinstance(meta, dict):
+            continue
+        out.append({
+            "slug": name,
+            "book": str(meta.get("book") or ""),
+            "author": str(meta.get("author") or ""),
+            "created": str(meta.get("created") or ""),
+            "updated": str(meta.get("updated") or ""),
+        })
+    out.sort(key=lambda x: x.get("updated") or x.get("created") or "", reverse=True)
+    return out
 
 
 def _load_tasks():
@@ -2881,7 +3015,7 @@ class Handler(BaseHTTPRequestHandler):
                 None,
             )
             if option:
-                _bl_prefetch(book, pending, option, 1)
+                _bl_prefetch(book, [entry], option, 1)
 
     def _handle_booklearn_step(self):
         body = self._read_json_body() or {}
@@ -2971,6 +3105,194 @@ class Handler(BaseHTTPRequestHandler):
                 return
             _save_bl_history(remaining)
         self._send_json(200, b'{"ok":true}')
+
+    def _handle_bk_list(self):
+        with _BK_LOCK:
+            items = _bk_list()
+        self._send_json(
+            200, json.dumps({"items": items}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_bk_create(self):
+        body = self._read_json_body() or {}
+        book = str(body.get("book") or "").strip()
+        if not book:
+            self._send_json(400, b'{"error":"book required"}')
+            return
+        author = str(body.get("author") or "").strip()
+        prompt = (
+            "请为《" + book + "》" + ("（作者" + author + "）" if author else "") +
+            "生成一份基础知识体系骨架，用于脑图展示。要求：4 到 6 个一级分支，"
+            "每个分支下 2 到 3 个知识点；每个节点 title ≤ 20 字，summary ≤ 60 字；"
+            "只给骨架，不要展开讲解，不要重复章节目录式罗列。" + BOOKLEARN_RULE +
+            ' 输出 {"root":{"title":"书名","summary":"一句话总览","children":[{"title":"分支","summary":"...","children":[{"title":"知识点","summary":"..."}]}]}}'
+        )
+        data = _booklearn_model_json(prompt)
+        root = _bk_normalize_tree(data, book, author)
+        slug = _bk_slug(book)
+        folder = _bk_dir(slug)
+        if not folder:
+            self._send_json(400, b'{"error":"invalid book"}')
+            return
+        with _BK_LOCK:
+            meta = {
+                "slug": slug, "book": book, "author": author,
+                "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+            _bk_save(folder, "meta.json", meta)
+            _bk_save(folder, "tree.json", {"root": root})
+            _bk_append_event(folder, {
+                "at": meta["created"], "type": "create",
+                "book": book, "author": author,
+                "nodeCount": 1 + sum(
+                    1 + len(c.get("children") or []) for c in (root.get("children") or [])
+                ),
+            })
+        self._send_json(
+            200,
+            json.dumps({"slug": slug, "root": root}, ensure_ascii=False).encode("utf-8"),
+        )
+
+    def _handle_bk_tree(self):
+        qs = parse_qs(urlparse(self.path).query)
+        slug = (qs.get("slug") or [""])[0]
+        folder = _bk_dir(slug)
+        if not folder or not os.path.isdir(folder):
+            self._send_json(404, b'{"error":"not found"}')
+            return
+        with _BK_LOCK:
+            tree = _bk_load(folder, "tree.json", {})
+            meta = _bk_load(folder, "meta.json", {})
+            events = []
+            path = os.path.join(folder, "events.jsonl")
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    events = [json.loads(line) for line in fh if line.strip()]
+            except Exception:
+                pass
+        self._send_json(200, json.dumps({
+            "slug": slug,
+            "root": tree.get("root") or {},
+            "meta": meta,
+            "events": events[-30:],
+        }, ensure_ascii=False).encode("utf-8"))
+
+    def _handle_bk_select(self):
+        body = self._read_json_body() or {}
+        folder = _bk_dir(body.get("slug"))
+        node_id = str(body.get("nodeId") or "")
+        if not folder or not os.path.isdir(folder):
+            self._send_json(404, b'{"error":"not found"}')
+            return
+        with _BK_LOCK:
+            tree = _bk_load(folder, "tree.json", {})
+        root = tree.get("root") or {}
+        node = _bk_find_node(root, node_id)
+        if not node:
+            self._send_json(404, b'{"error":"node not found"}')
+            return
+        prompt = (
+            "用户正在用知识地图学《" + str((_bk_load(folder, "meta.json", {}) or {}).get("book") or "") +
+            "》，选中了知识点「" + str(node.get("title") or "") + "」：" +
+            str(node.get("summary") or "") +
+            "。请给出 3 个最值得深入追问的问题，每个 ≤ 40 字，帮助把这个知识点理解透。" + BOOKLEARN_RULE +
+            ' 输出 {"questions":[{"id":"q1","text":"..."},{"id":"q2","text":"..."},{"id":"q3","text":"..."}]}'
+        )
+        data = _booklearn_model_json(prompt)
+        questions = []
+        if isinstance(data, dict) and isinstance(data.get("questions"), list):
+            for item in data["questions"]:
+                if isinstance(item, dict) and item.get("text"):
+                    questions.append({
+                        "id": str(item.get("id") or _bk_new_id())[:20],
+                        "text": str(item["text"]).strip()[:120],
+                    })
+        questions = questions[:3]
+        if not questions:
+            questions = [
+                {"id": "q1", "text": "这个知识点的核心含义是什么？"},
+                {"id": "q2", "text": "它和其他知识点有什么关系？"},
+                {"id": "q3", "text": "它在现实中有怎样的例子？"},
+            ]
+        with _BK_LOCK:
+            tree = _bk_load(folder, "tree.json", {})
+            target = _bk_find_node(tree.get("root") or {}, node_id)
+            if target is not None:
+                target["questions"] = questions
+            _bk_save(folder, "tree.json", tree)
+            _bk_append_event(folder, {
+                "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "type": "select", "nodeId": node_id,
+                "nodeTitle": node.get("title") or "", "questions": questions,
+            })
+        self._send_json(
+            200, json.dumps({"questions": questions}, ensure_ascii=False).encode("utf-8")
+        )
+
+    def _handle_bk_analyze(self):
+        body = self._read_json_body() or {}
+        folder = _bk_dir(body.get("slug"))
+        node_id = str(body.get("nodeId") or "")
+        question = str(body.get("questionText") or body.get("questionId") or "").strip()
+        if not folder or not os.path.isdir(folder):
+            self._send_json(404, b'{"error":"not found"}')
+            return
+        with _BK_LOCK:
+            tree = _bk_load(folder, "tree.json", {})
+        root = tree.get("root") or {}
+        node = _bk_find_node(root, node_id)
+        if not node:
+            self._send_json(404, b'{"error":"node not found"}')
+            return
+        prompt = (
+            "用户正在学《" + str((_bk_load(folder, "meta.json", {}) or {}).get("book") or "") +
+            "》，针对知识点「" + str(node.get("title") or "") + "」选择了问题：" +
+            (question or "请深入分析") +
+            "。请给出一段不超过 300 字的深入分析，并补充 1 到 3 个由此延伸出的子知识点，" +
+            "让知识体系更完整。子知识点 title ≤ 20 字，summary ≤ 60 字。" + BOOKLEARN_RULE +
+            ' 输出 {"analysis":"...","children":[{"title":"...","summary":"..."}]}'
+        )
+        data = _booklearn_model_json(prompt)
+        analysis = ""
+        new_children = []
+        if isinstance(data, dict):
+            analysis = str(data.get("analysis") or "").strip()[:1200]
+            raw_children = data.get("children")
+            if isinstance(raw_children, list):
+                for child in raw_children[:3]:
+                    normalized = _bk_normalize_node(child, (node.get("depth") or 0) + 1)
+                    if normalized:
+                        new_children.append(normalized)
+        if not analysis:
+            analysis = "这个知识点还需要结合原书进一步理解。"
+        with _BK_LOCK:
+            tree = _bk_load(folder, "tree.json", {})
+            target = _bk_find_node(tree.get("root") or {}, node_id)
+            if target is None:
+                self._send_json(404, b'{"error":"node not found"}')
+                return
+            existing = {str(x.get("title") or "") for x in (target.get("children") or [])}
+            for child in new_children:
+                if child["title"] not in existing:
+                    target.setdefault("children", []).append(child)
+                    existing.add(child["title"])
+            target["analysis"] = analysis
+            target["status"] = "expanded"
+            meta = _bk_load(folder, "meta.json", {})
+            meta["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            _bk_save(folder, "tree.json", tree)
+            _bk_save(folder, "meta.json", meta)
+            _bk_append_event(folder, {
+                "at": meta["updated"], "type": "analyze", "nodeId": node_id,
+                "nodeTitle": node.get("title") or "", "question": question,
+                "analysis": analysis,
+                "children": [c["title"] for c in new_children],
+            })
+        self._send_json(200, json.dumps({
+            "root": tree.get("root") or {},
+            "analysis": analysis,
+        }, ensure_ascii=False).encode("utf-8"))
 
     def _handle_system_monitor(self):
         self._send_json(
@@ -4172,6 +4494,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/booklearn/history":
                 self._handle_bl_history_list()
                 return
+            if path == "/api/bookmap/list":
+                self._handle_bk_list()
+                return
+            if path == "/api/bookmap/tree":
+                self._handle_bk_tree()
+                return
             match = IMAGE_MEDIA_RE.match(path)
             if match:
                 self._handle_image_media(unquote(match.group(1)))
@@ -4296,6 +4624,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/booklearn/step":
                 self._handle_booklearn_step()
+                return
+            if path == "/api/bookmap/create":
+                self._handle_bk_create()
+                return
+            if path == "/api/bookmap/select":
+                self._handle_bk_select()
+                return
+            if path == "/api/bookmap/analyze":
+                self._handle_bk_analyze()
                 return
             if path == "/api/bookshelf":
                 self._handle_bookshelf_add()
