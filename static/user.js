@@ -1104,6 +1104,8 @@
       bkSlug = slug;
       bkTree = d.root || {};
       bkLayout = d.layout || {};
+      bkPanX = 0;
+      bkPanY = 0;
       bkSelectedId = "root";
       bkLoadList();
       bkRenderMap();
@@ -1113,6 +1115,8 @@
   }
 
   var bkZoom = 1;
+  var bkPanX = 0;
+  var bkPanY = 0;
   var bkLayout = {};
   var bkStageW = 1000;
   var bkStageH = 500;
@@ -1124,7 +1128,10 @@
       scroll.style.width = Math.round(bkStageW * bkZoom) + "px";
       scroll.style.height = Math.round(bkStageH * bkZoom) + "px";
     }
-    if (stage) stage.style.transform = "scale(" + bkZoom + ")";
+    if (stage) {
+      stage.style.transform =
+        "translate(" + bkPanX + "px," + bkPanY + "px) scale(" + bkZoom + ")";
+    }
   }
 
   function bkSetZoom(value) {
@@ -1143,7 +1150,7 @@
       nodes.push(item);
       var kids = node.children || [];
       if (!kids.length) {
-        item.y = leaf * 150 + 75;
+        item.y = leaf * 260 + 130;
         leaf += 1;
       } else {
         var ys = [];
@@ -1159,7 +1166,7 @@
       return item;
     }
     walk(root || {}, 0, null);
-    return { nodes: nodes, edges: edges, height: Math.max(leaf * 150 + 130, 400) };
+    return { nodes: nodes, edges: edges, height: Math.max(leaf * 260 + 220, 400) };
   }
 
   function bkRenderMap() {
@@ -1247,7 +1254,7 @@
       var el = e.target.closest ? e.target.closest(".bk-branch-node, .bk-leaf-card") : null;
       var node = el ? bkFind(bkTree, el.getAttribute("data-id")) : null;
       if (!node) {
-        bkPan = { startX: e.clientX, left: bkCanvasWrap.scrollLeft };
+        bkPan = { startX: e.clientX, startY: e.clientY, origX: bkPanX, origY: bkPanY };
         try { bkCanvasWrap.setPointerCapture(e.pointerId); } catch (err) {}
         return;
       }
@@ -1257,13 +1264,14 @@
         origX: typeof (bkLayout[node.id] || {}).x === "number" ? bkLayout[node.id].x : parseFloat(el.style.left) || 20,
         origY: typeof (bkLayout[node.id] || {}).y === "number" ? bkLayout[node.id].y : parseFloat(el.style.top) || 0,
         moved: false,
-        left: bkCanvasWrap.scrollLeft, top: bkCanvasWrap.scrollTop,
       };
       try { bkCanvasWrap.setPointerCapture(e.pointerId); } catch (err) {}
     });
     bkCanvasWrap.addEventListener("pointermove", function (e) {
       if (bkPan) {
-        bkCanvasWrap.scrollLeft = bkPan.left - (e.clientX - bkPan.startX);
+        bkPanX = bkPan.origX + (e.clientX - bkPan.startX);
+        bkPanY = bkPan.origY + (e.clientY - bkPan.startY);
+        bkApplyZoom();
         return;
       }
       if (!bkDrag) return;
@@ -1277,8 +1285,6 @@
         x: Math.max(0, Math.round(bkDrag.origX + dx)),
         y: Math.max(0, Math.round(bkDrag.origY + dy)),
       };
-      bkCanvasWrap.scrollLeft = bkDrag.left;
-      bkCanvasWrap.scrollTop = bkDrag.top;
       bkRenderMap();
     });
     function bkEndDrag() {
@@ -1307,8 +1313,8 @@
       bkRenderMap();
     });
 
-    var bkTouch = { distance: 0, zoom: 1, mx: 0, my: 0, left: 0, top: 0 };
-    var bkTouch1 = { active: false, x: 0, y: 0, left: 0 };
+    var bkTouch = { distance: 0, zoom: 1, mx: 0, my: 0, origX: 0, origY: 0 };
+    var bkTouch1 = { active: false, x: 0, y: 0, origX: 0, horizontal: false };
     function bkTouchDistance(touches) {
       var dx = touches[0].clientX - touches[1].clientX;
       var dy = touches[0].clientY - touches[1].clientY;
@@ -1327,23 +1333,26 @@
         bkTouch.zoom = bkZoom;
         var mid = bkTouchMid(e.touches);
         bkTouch.mx = mid.x; bkTouch.my = mid.y;
-        bkTouch.left = bkCanvasWrap.scrollLeft;
-        bkTouch.top = bkCanvasWrap.scrollTop;
+        bkTouch.origX = bkPanX; bkTouch.origY = bkPanY;
       } else if (e.touches.length === 1) {
         bkTouch1.active = true;
         bkTouch1.x = e.touches[0].clientX;
         bkTouch1.y = e.touches[0].clientY;
-        bkTouch1.left = bkCanvasWrap.scrollLeft;
+        bkTouch1.origX = bkPanX;
+        bkTouch1.horizontal = false;
       }
     }, { passive: true });
     bkCanvasWrap.addEventListener("touchmove", function (e) {
       if (e.touches.length === 1 && bkTouch1.active) {
         var dx1 = e.touches[0].clientX - bkTouch1.x;
         var dy1 = e.touches[0].clientY - bkTouch1.y;
-        if (Math.abs(dx1) > Math.abs(dy1) && Math.abs(dx1) > 5) {
+        if (!bkTouch1.horizontal && Math.abs(dx1) > Math.abs(dy1) && Math.abs(dx1) > 5) {
+          bkTouch1.horizontal = true;
+        }
+        if (bkTouch1.horizontal) {
           e.preventDefault();
-          bkCanvasWrap.scrollLeft = bkTouch1.left - dx1;
-          bkTouch1.active = false;
+          bkPanX = bkTouch1.origX + dx1;
+          bkApplyZoom();
         }
         return;
       }
@@ -1351,12 +1360,16 @@
       e.preventDefault();
       bkSetZoom(bkTouch.zoom * bkTouchDistance(e.touches) / bkTouch.distance);
       var mid = bkTouchMid(e.touches);
-      bkCanvasWrap.scrollLeft = bkTouch.left - (mid.x - bkTouch.mx);
-      bkCanvasWrap.scrollTop = bkTouch.top - (mid.y - bkTouch.my);
+      bkPanX = bkTouch.origX + (mid.x - bkTouch.mx);
+      bkPanY = bkTouch.origY + (mid.y - bkTouch.my);
+      bkApplyZoom();
     }, { passive: false });
     bkCanvasWrap.addEventListener("touchend", function (e) {
       if (e.touches.length < 2) bkTouch.distance = 0;
-      if (e.touches.length === 0) bkTouch1.active = false;
+      if (e.touches.length === 0) {
+        bkTouch1.active = false;
+        bkTouch1.horizontal = false;
+      }
     }, { passive: true });
     bkCanvasWrap.addEventListener("wheel", function (e) {
       if (!e.ctrlKey) return;

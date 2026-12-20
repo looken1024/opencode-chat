@@ -4023,7 +4023,7 @@ body.settings .pension-form .field label { margin-bottom: 10px; }
 .bk-branch-node:hover, .bk-leaf-card:hover { border-color: var(--accent); }
 .bk-branch-node.selected { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
 .bk-branch-node.enriched { border-style: dashed; }
-.bk-leaf-card { position: absolute; box-sizing: border-box; max-height: 124px; overflow: auto; }
+.bk-leaf-card { position: absolute; box-sizing: border-box; max-height: 236px; overflow: auto; }
 .bk-leaf-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 
 
@@ -4049,3 +4049,6 @@ body.settings .pension-form .field label { margin-bottom: 10px; }
   overflow-x: auto; overflow-y: hidden;
   touch-action: pan-y;
 }
+
+
+.bl-map-canvas-wrap { overflow: hidden; }

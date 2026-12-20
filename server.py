@@ -1828,7 +1828,7 @@ def _bk_new_id():
 def _bk_normalize_node(raw, depth=0, counter=None):
     if counter is None:
         counter = [0]
-    if not isinstance(raw, dict) or counter[0] >= 40:
+    if not isinstance(raw, dict) or counter[0] >= 200:
         return None
     title = str(raw.get("title") or "").strip()[:120]
     if not title:
@@ -1845,7 +1845,7 @@ def _bk_normalize_node(raw, depth=0, counter=None):
         "children": [],
     }
     children = raw.get("children")
-    if isinstance(children, list) and depth < 3:
+    if isinstance(children, list) and depth < 4:
         for child in children:
             normalized = _bk_normalize_node(child, depth + 1, counter)
             if normalized:
@@ -3122,9 +3122,12 @@ class Handler(BaseHTTPRequestHandler):
         author = str(body.get("author") or "").strip()
         prompt = (
             "请为《" + book + "》" + ("（作者" + author + "）" if author else "") +
-            "生成一份基础知识体系骨架，用于脑图展示。要求：4 到 6 个一级分支，"
-            "每个分支下 2 到 3 个知识点；每个节点 title ≤ 20 字，summary ≤ 60 字；"
-            "只给骨架，不要展开讲解，不要重复章节目录式罗列。" + BOOKLEARN_RULE +
+            "生成一份详尽的知识体系骨架，用于脑图展示。要求：6 到 8 个一级分支，"
+            "每个分支下 6 到 10 个具体知识点，知识点总数至少 50 个。"
+            "每个知识点 title ≤ 24 字，summary 40 到 100 字，必须写具体信息："
+            "人物、年代、事件、制度、数字、篇名、地名、原著原句等；"
+            "历史类书籍必须写明确史实，不能只写抽象概念或空泛标签。"
+            "只给骨架，不要展开长篇讲解，不要重复目录式罗列。" + BOOKLEARN_RULE +
             ' 输出 {"root":{"title":"书名","summary":"一句话总览","children":[{"title":"分支","summary":"...","children":[{"title":"知识点","summary":"..."}]}]}}'
         )
         data = _booklearn_model_json(prompt)
@@ -3250,8 +3253,9 @@ class Handler(BaseHTTPRequestHandler):
             "用户正在学《" + str((_bk_load(folder, "meta.json", {}) or {}).get("book") or "") +
             "》，针对知识点「" + str(node.get("title") or "") + "」选择了问题：" +
             (question or "请深入分析") +
-            "。请给出一段不超过 300 字的深入分析，并补充 1 到 3 个由此延伸出的子知识点，" +
-            "让知识体系更完整。子知识点 title ≤ 20 字，summary ≤ 60 字。" + BOOKLEARN_RULE +
+            "。请给出 300 到 600 字的深入分析，必须包含具体人物、时间、事件、数字与原书依据，" +
+            "不能只讲抽象概念；并补充 3 到 6 个由此延伸出的具体子知识点，" +
+            "让知识体系更丰满。子知识点 title ≤ 24 字，summary 40 到 100 字且含具体信息。" + BOOKLEARN_RULE +
             ' 输出 {"analysis":"...","children":[{"title":"...","summary":"..."}]}'
         )
         data = _booklearn_model_json(prompt)
