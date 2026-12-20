@@ -3175,6 +3175,7 @@ class Handler(BaseHTTPRequestHandler):
             "slug": slug,
             "root": tree.get("root") or {},
             "meta": meta,
+            "layout": _bk_load(folder, "layout.json", {}),
             "events": events[-30:],
         }, ensure_ascii=False).encode("utf-8"))
 
@@ -3293,6 +3294,41 @@ class Handler(BaseHTTPRequestHandler):
             "root": tree.get("root") or {},
             "analysis": analysis,
         }, ensure_ascii=False).encode("utf-8"))
+
+    def _handle_bk_layout(self):
+        body = self._read_json_body() or {}
+        folder = _bk_dir(body.get("slug"))
+        positions = body.get("positions")
+        if not folder or not os.path.isdir(folder) or not isinstance(positions, dict):
+            self._send_json(400, b'{"error":"invalid layout"}')
+            return
+        with _BK_LOCK:
+            layout = _bk_load(folder, "layout.json", {})
+            if not isinstance(layout, dict):
+                layout = {}
+            valid = {}
+            for node_id, pos in positions.items():
+                if not isinstance(pos, dict):
+                    continue
+                item = {}
+                for key in ("x", "y"):
+                    if key in pos:
+                        try:
+                            item[key] = max(0, min(20000, int(pos[key])))
+                        except (TypeError, ValueError):
+                            pass
+                if item:
+                    valid[str(node_id)] = item
+            layout.update(valid)
+            if valid:
+                meta = _bk_load(folder, "meta.json", {})
+                meta["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                _bk_save(folder, "layout.json", layout)
+                _bk_save(folder, "meta.json", meta)
+                _bk_append_event(folder, {
+                    "at": meta["updated"], "type": "layout", "count": len(valid),
+                })
+        self._send_json(200, json.dumps({"ok": True, "changed": len(valid)}, ensure_ascii=False).encode("utf-8"))
 
     def _handle_system_monitor(self):
         self._send_json(
@@ -4633,6 +4669,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/bookmap/analyze":
                 self._handle_bk_analyze()
+                return
+            if path == "/api/bookmap/layout":
+                self._handle_bk_layout()
                 return
             if path == "/api/bookshelf":
                 self._handle_bookshelf_add()

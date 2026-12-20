@@ -1081,29 +1081,20 @@
   }
 
   function bkLoadList() {
-    var box = $("bl-map-list");
-    if (!box) return;
-    box.innerHTML = '<div class="loading-state">加载中…</div>';
+    var select = $("bl-map-select");
+    if (!select) return;
+    select.innerHTML = '<option value="">选择一本书…</option>';
     api("/api/bookmap/list", "GET").then(function (d) {
       var items = d.items || [];
-      if (!items.length) {
-        box.innerHTML = '<div class="empty">还没有知识体系。输入书名生成骨架。</div>';
-        return;
-      }
-      var html = "";
-      items.forEach(function (item, i) {
-        html +=
-          '<div class="bl-map-item' + (item.slug === bkSlug ? " active" : "") +
-          '" data-slug="' + esc(item.slug) + '">' +
-            '<div class="bl-map-item-title">' + esc(item.book || "未命名") + "</div>" +
-            '<div class="bl-map-item-meta">' + esc(item.author || "") + " · " +
-              esc((item.updated || item.created || "").slice(0, 10)) + "</div>" +
-          "</div>";
+      items.forEach(function (item) {
+        var option = document.createElement("option");
+        option.value = item.slug || "";
+        option.textContent = (item.book || "未命名") +
+          (item.author ? " — " + item.author : "");
+        select.appendChild(option);
       });
-      box.innerHTML = html;
-    }).catch(function (e) {
-      box.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + "</div>";
-    });
+      if (bkSlug) select.value = bkSlug;
+    }).catch(function () {});
   }
 
   function bkOpen(slug) {
@@ -1112,6 +1103,7 @@
     api("/api/bookmap/tree?slug=" + encodeURIComponent(slug), "GET").then(function (d) {
       bkSlug = slug;
       bkTree = d.root || {};
+      bkLayout = d.layout || {};
       bkSelectedId = "root";
       bkLoadList();
       bkRenderMap();
@@ -1121,6 +1113,7 @@
   }
 
   var bkZoom = 1;
+  var bkLayout = {};
   var bkStageW = 1000;
   var bkStageH = 500;
 
@@ -1145,6 +1138,8 @@
     var leaf = 0;
     function walk(node, depth, parent) {
       var item = { node: node, x: depth * 280 + 20, y: 0, parent: parent };
+      var stored = bkLayout[String(node.id || "")] || {};
+      if (typeof stored.x === "number") item.x = stored.x;
       nodes.push(item);
       var kids = node.children || [];
       if (!kids.length) {
@@ -1159,6 +1154,8 @@
         });
         item.y = ys.reduce(function (a, b) { return a + b; }, 0) / ys.length;
       }
+      var storedY = bkLayout[String(node.id || "")] || {};
+      if (typeof storedY.y === "number") item.y = storedY.y;
       return item;
     }
     walk(root || {}, 0, null);
@@ -1234,50 +1231,132 @@
   }
   var bkRefresh = $("bl-map-refresh");
   if (bkRefresh) bkRefresh.addEventListener("click", bkLoadList);
-  var bkListEl = $("bl-map-list");
-  if (bkListEl) {
-    bkListEl.addEventListener("click", function (e) {
-      var item = e.target.closest ? e.target.closest(".bl-map-item") : null;
-      if (item) bkOpen(item.getAttribute("data-slug"));
+  var bkSelect = $("bl-map-select");
+  if (bkSelect) {
+    bkSelect.addEventListener("change", function () {
+      if (bkSelect.value) bkOpen(bkSelect.value);
     });
   }
   var bkCanvasWrap = $("bl-map-canvas-wrap");
   if (bkCanvasWrap) {
+    var bkDrag = null;
+    var bkPan = null;
+
+    bkCanvasWrap.addEventListener("pointerdown", function (e) {
+      if (e.pointerType === "touch") return;
+      var el = e.target.closest ? e.target.closest(".bk-branch-node, .bk-leaf-card") : null;
+      var node = el ? bkFind(bkTree, el.getAttribute("data-id")) : null;
+      if (!node) {
+        bkPan = { startX: e.clientX, left: bkCanvasWrap.scrollLeft };
+        try { bkCanvasWrap.setPointerCapture(e.pointerId); } catch (err) {}
+        return;
+      }
+      bkDrag = {
+        id: node.id,
+        startX: e.clientX, startY: e.clientY,
+        origX: typeof (bkLayout[node.id] || {}).x === "number" ? bkLayout[node.id].x : parseFloat(el.style.left) || 20,
+        origY: typeof (bkLayout[node.id] || {}).y === "number" ? bkLayout[node.id].y : parseFloat(el.style.top) || 0,
+        moved: false,
+        left: bkCanvasWrap.scrollLeft, top: bkCanvasWrap.scrollTop,
+      };
+      try { bkCanvasWrap.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    bkCanvasWrap.addEventListener("pointermove", function (e) {
+      if (bkPan) {
+        bkCanvasWrap.scrollLeft = bkPan.left - (e.clientX - bkPan.startX);
+        return;
+      }
+      if (!bkDrag) return;
+      var dx = (e.clientX - bkDrag.startX) / bkZoom;
+      var dy = (e.clientY - bkDrag.startY) / bkZoom;
+      if (Math.abs(dx) < 2 && Math.abs(dy) < 2 && !bkDrag.moved) return;
+      bkDrag.moved = true;
+      var node = bkFind(bkTree, bkDrag.id);
+      if (!node) return;
+      bkLayout[node.id] = {
+        x: Math.max(0, Math.round(bkDrag.origX + dx)),
+        y: Math.max(0, Math.round(bkDrag.origY + dy)),
+      };
+      bkCanvasWrap.scrollLeft = bkDrag.left;
+      bkCanvasWrap.scrollTop = bkDrag.top;
+      bkRenderMap();
+    });
+    function bkEndDrag() {
+      if (!bkDrag) return;
+      if (bkDrag.moved && bkSlug) {
+        var node = bkFind(bkTree, bkDrag.id);
+        if (node) {
+          var positions = {};
+          positions[node.id] = bkLayout[node.id];
+          api("/api/bookmap/layout", "POST", {
+            slug: bkSlug, positions: positions,
+          }).catch(function () {});
+        }
+      }
+      bkDrag = null;
+      bkPan = null;
+    }
+    bkCanvasWrap.addEventListener("pointerup", bkEndDrag);
+    bkCanvasWrap.addEventListener("pointercancel", bkEndDrag);
+
     bkCanvasWrap.addEventListener("click", function (e) {
+      if (bkDrag && bkDrag.moved) return;
       var node = e.target.closest ? e.target.closest(".bk-branch-node, .bk-leaf-card") : null;
       if (!node) return;
       bkSelectedId = node.getAttribute("data-id") || "root";
       bkRenderMap();
     });
-    var bkTouch = { distance: 0, zoom: 1, x: 0, y: 0, left: 0, top: 0 };
+
+    var bkTouch = { distance: 0, zoom: 1, mx: 0, my: 0, left: 0, top: 0 };
+    var bkTouch1 = { active: false, x: 0, y: 0, left: 0 };
     function bkTouchDistance(touches) {
       var dx = touches[0].clientX - touches[1].clientX;
       var dy = touches[0].clientY - touches[1].clientY;
       return Math.sqrt(dx * dx + dy * dy);
     }
+    function bkTouchMid(touches) {
+      return {
+        x: (touches[0].clientX + touches[1].clientX) / 2,
+        y: (touches[0].clientY + touches[1].clientY) / 2,
+      };
+    }
     bkCanvasWrap.addEventListener("touchstart", function (e) {
       if (e.touches.length === 2) {
+        bkTouch1.active = false;
         bkTouch.distance = bkTouchDistance(e.touches);
         bkTouch.zoom = bkZoom;
-      } else if (e.touches.length === 1) {
-        bkTouch.x = e.touches[0].clientX;
-        bkTouch.y = e.touches[0].clientY;
+        var mid = bkTouchMid(e.touches);
+        bkTouch.mx = mid.x; bkTouch.my = mid.y;
         bkTouch.left = bkCanvasWrap.scrollLeft;
         bkTouch.top = bkCanvasWrap.scrollTop;
+      } else if (e.touches.length === 1) {
+        bkTouch1.active = true;
+        bkTouch1.x = e.touches[0].clientX;
+        bkTouch1.y = e.touches[0].clientY;
+        bkTouch1.left = bkCanvasWrap.scrollLeft;
       }
     }, { passive: true });
     bkCanvasWrap.addEventListener("touchmove", function (e) {
-      if (e.touches.length === 2 && bkTouch.distance > 0) {
-        e.preventDefault();
-        bkSetZoom(bkTouch.zoom * bkTouchDistance(e.touches) / bkTouch.distance);
-      } else if (e.touches.length === 1 && bkTouch.distance === 0) {
-        e.preventDefault();
-        bkCanvasWrap.scrollLeft = bkTouch.left - (e.touches[0].clientX - bkTouch.x);
-        bkCanvasWrap.scrollTop = bkTouch.top - (e.touches[0].clientY - bkTouch.y);
+      if (e.touches.length === 1 && bkTouch1.active) {
+        var dx1 = e.touches[0].clientX - bkTouch1.x;
+        var dy1 = e.touches[0].clientY - bkTouch1.y;
+        if (Math.abs(dx1) > Math.abs(dy1) && Math.abs(dx1) > 5) {
+          e.preventDefault();
+          bkCanvasWrap.scrollLeft = bkTouch1.left - dx1;
+          bkTouch1.active = false;
+        }
+        return;
       }
+      if (e.touches.length !== 2 || bkTouch.distance <= 0) return;
+      e.preventDefault();
+      bkSetZoom(bkTouch.zoom * bkTouchDistance(e.touches) / bkTouch.distance);
+      var mid = bkTouchMid(e.touches);
+      bkCanvasWrap.scrollLeft = bkTouch.left - (mid.x - bkTouch.mx);
+      bkCanvasWrap.scrollTop = bkTouch.top - (mid.y - bkTouch.my);
     }, { passive: false });
     bkCanvasWrap.addEventListener("touchend", function (e) {
       if (e.touches.length < 2) bkTouch.distance = 0;
+      if (e.touches.length === 0) bkTouch1.active = false;
     }, { passive: true });
     bkCanvasWrap.addEventListener("wheel", function (e) {
       if (!e.ctrlKey) return;

@@ -4025,3 +4025,27 @@ body.settings .pension-form .field label { margin-bottom: 10px; }
 .bk-branch-node.enriched { border-style: dashed; }
 .bk-leaf-card { position: absolute; box-sizing: border-box; max-height: 124px; overflow: auto; }
 .bk-leaf-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+
+
+/* 下拉选择与自适应高度 */
+.bl-map-bar {
+  display: flex; align-items: center; gap: 8px;
+  max-width: 1200px; margin: 0 auto 12px;
+}
+.bl-map-bar label { font-size: 13px; color: var(--text-2); }
+.bl-map-bar select { flex: 1; max-width: 420px; }
+.bl-map-canvas-wrap {
+  max-height: none; min-height: 0; height: auto;
+}
+
+
+/* 允许页面纵向滚动，节点可拖动 */
+.bl-map-canvas-wrap { touch-action: pan-y; }
+.bk-branch-node, .bk-leaf-card { cursor: move; }
+
+
+.bl-map-canvas-wrap {
+  width: 100%; box-sizing: border-box;
+  overflow-x: auto; overflow-y: hidden;
+  touch-action: pan-y;
+}
