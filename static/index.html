@@ -8,14 +8,14 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="OpenCode Chat" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="theme-color" content="#ffffff" />
+    <meta name="theme-color" content="#f2eee5" />
     <title>OpenCode Chat</title>
-    <link rel="stylesheet" href="/style.css?v=20261214b" />
+    <link rel="stylesheet" href="/style.css?v=20261230a" />
     <script src="/no-swipe.js?v=20261212a"></script>
     <script src="/theme-sync.js?v=20261214a"></script>
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%232563eb'/%3E%3Ctext x='50' y='67' font-size='50' text-anchor='middle' fill='%23fff' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%230f6b5c'/%3E%3Ctext x='50' y='67' font-size='50' text-anchor='middle' fill='%23fcfaf5' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E"
     />
     <script>
       (function () {
@@ -29,10 +29,23 @@
   </head>
   <body class="chat">
     <div id="app">
+      <nav id="rail" class="rail" aria-label="主导航">
+        <a class="rail-mark" href="/" title="OpenCode Chat">oc</a>
+        <button id="new-session" class="rail-cta" title="新建会话">＋</button>
+        <button id="toggle-sidebar" class="rail-btn" title="会话列表">≡</button>
+        <div class="rail-divider"></div>
+        <a class="rail-btn" href="/agent.html" title="Agent 管理">◈</a>
+        <a class="rail-btn" href="/directory.html" title="目录">▤</a>
+        <a class="rail-btn" href="/knowledge.html" title="知识库">▦</a>
+        <a class="rail-btn" href="/user.html" title="用户">♙</a>
+        <a class="rail-btn" href="/settings.html" title="全局设置">⚙</a>
+        <div class="rail-spacer"></div>
+        <a class="rail-btn" href="/reader.html" title="阅读器">▣</a>
+      </nav>
+
       <aside id="sidebar">
         <div class="sidebar-head">
           <div class="brand">opencode<span>chat</span></div>
-          <button id="new-session" class="icon-btn" title="新建会话">＋</button>
         </div>
         <div class="sidebar-label">会话</div>
         <div id="session-list" class="session-list"><div class="loading-state">加载中…</div></div>
@@ -40,7 +53,6 @@
 
       <main id="chat">
         <header id="chat-head">
-          <button id="toggle-sidebar" class="icon-btn only-mobile" title="会话列表">≡</button>
           <div class="chat-head-text">
             <div id="chat-title">选择一个会话</div>
             <div id="chat-sub"></div>
@@ -89,6 +101,30 @@
           <span id="scroll-jump-icon">↑</span>
         </button>
       </main>
+
+      <aside id="context" aria-label="工作区信息">
+        <div class="context-head">
+          <span class="context-kicker">WORKSPACE</span>
+          <h2 class="context-title">编辑台</h2>
+        </div>
+        <div class="context-body">
+          <p class="context-lead">阅读式对话，聚焦助手产出。历史会话与模型切换收在左侧轨道与抽屉中。</p>
+          <div class="context-section">
+            <div class="context-label">快捷入口</div>
+            <a class="context-link" href="/agent.html"><span>◈</span>Agent 管理</a>
+            <a class="context-link" href="/directory.html"><span>▤</span>目录浏览</a>
+            <a class="context-link" href="/knowledge.html"><span>▦</span>知识库</a>
+            <a class="context-link" href="/user.html"><span>♙</span>用户空间</a>
+          </div>
+          <div class="context-section">
+            <div class="context-label">键盘操作</div>
+            <div class="context-hint"><kbd>Enter</kbd> 发送</div>
+            <div class="context-hint"><kbd>Shift</kbd>+<kbd>Enter</kbd> 换行</div>
+            <div class="context-hint"><kbd>Esc</kbd> 关闭面板</div>
+          </div>
+        </div>
+        <div class="context-foot">OpenCode Chat · Terminal-first</div>
+      </aside>
     </div>
     <div id="agent-detail" class="agent-detail" hidden>
       <div class="agent-detail-card" role="dialog" aria-modal="true" aria-labelledby="agent-detail-title">
